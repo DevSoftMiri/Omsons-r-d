@@ -1,6 +1,6 @@
 import { ExcelTableActions } from '../../../components/benchmarking/ExcelTableActions';
 import { dataTable, tableRecords } from '../../../components/benchmarking/structuredTableExcel';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
 import { Check, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { ProjectStageHeader } from '../../../components/ProjectStageHeader';
@@ -24,6 +24,9 @@ export function ProductSpecifications() {
   const initial = readProductSpecifications(project.productCode);
   const [summary, setSummary] = useState(initial.summary);
   const [rows, setRows] = useState(initial.rows);
+  const selectedRowIndex = useRef<number | null>(null);
+  const parameterInputs = useRef(new Map<string, HTMLTextAreaElement>());
+  const pendingFocusRowId = useRef<string | null>(null);
   const [lastSaved, setLastSaved] = useState(initial.lastSaved);
   const [saveState, setSaveState] = useState<'Saving...' | 'Saved'>('Saved');
   const [loaded, setLoaded] = useState(false);
@@ -43,6 +46,15 @@ export function ProductSpecifications() {
     });
     return () => { active = false; };
   }, [project.productCode]);
+
+  useEffect(() => {
+    const rowId = pendingFocusRowId.current;
+    if (!rowId) return;
+    const input = parameterInputs.current.get(rowId);
+    if (!input) return;
+    pendingFocusRowId.current = null;
+    input.focus();
+  }, [rows]);
 
   useDebouncedAutosave({
     value: { summary, rows },
@@ -64,11 +76,23 @@ export function ProductSpecifications() {
   }
 
   function addRow() {
-    setRows((current) => [...current, { id: `spec-${crypto.randomUUID()}`, parameter: '', specification: '', tolerance: '' }]);
+    const newRow = { id: `spec-${crypto.randomUUID()}`, parameter: '', specification: '', tolerance: '' };
+    const selectedIndex = selectedRowIndex.current;
+    const insertAfterSelection = selectedIndex !== null && selectedIndex >= 0 && selectedIndex < rows.length;
+    selectedRowIndex.current = insertAfterSelection ? selectedIndex + 1 : rows.length;
+    pendingFocusRowId.current = newRow.id;
+    setRows((current) => {
+      const next = [...current];
+      const insertionIndex = insertAfterSelection && selectedIndex < current.length ? selectedIndex + 1 : current.length;
+      next.splice(insertionIndex, 0, newRow);
+      return next;
+    });
   }
 
-  function deleteRow(id: string) {
+  function deleteRow(id: string, index: number) {
     setRows((current) => current.length > 1 ? current.filter((row) => row.id !== id) : current);
+    if (selectedRowIndex.current === index) selectedRowIndex.current = null;
+    else if (selectedRowIndex.current !== null && selectedRowIndex.current > index) selectedRowIndex.current -= 1;
   }
 
   function handleCompleteStage() {
@@ -112,9 +136,10 @@ export function ProductSpecifications() {
           <div className="flex flex-wrap gap-2"><ExcelTableActions table={dataTable('Technical Specifications', ['Parameter', 'Specification', 'Tolerance'], rows.map(row => [row.parameter, row.specification, row.tolerance]))} onImport={table => {
             const records = tableRecords(table, ['Parameter', 'Specification', 'Tolerance']);
             if (!records.length) throw new Error('This worksheet has no specification rows.');
+            selectedRowIndex.current = null;
             setRows(records.map(record => ({ id: `spec-${crypto.randomUUID()}`, parameter: String(record.parameter || ''), specification: String(record.specification || ''), tolerance: String(record.tolerance || '') })));
           }} />
-          <button className="secondary-button h-10" onClick={addRow}><Plus size={16} />Add Row</button></div>
+          <button className="secondary-button h-10" data-add-specification-row onClick={addRow}><Plus size={16} />Add Row</button></div>
         </div>
 
         <div className="w-full overflow-x-auto rounded-lg border border-slate-200">
@@ -128,12 +153,23 @@ export function ProductSpecifications() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
+              {rows.map((row, rowIndex) => (
                 <SpecificationRow
                   key={row.id}
                   row={row}
                   canDelete={rows.length > 1}
-                  onDelete={() => deleteRow(row.id)}
+                  parameterInputRef={(input) => {
+                    if (input) parameterInputs.current.set(row.id, input);
+                    else parameterInputs.current.delete(row.id);
+                  }}
+                  onFocus={() => { selectedRowIndex.current = rowIndex; }}
+                  onBlur={(event) => {
+                    const nextFocus = event.relatedTarget;
+                    if (!(nextFocus instanceof HTMLButtonElement && nextFocus.hasAttribute('data-add-specification-row'))) {
+                      selectedRowIndex.current = null;
+                    }
+                  }}
+                  onDelete={() => deleteRow(row.id, rowIndex)}
                   onUpdate={(key, value) => updateRow(row.id, key, value)}
                 />
               ))}
@@ -165,11 +201,17 @@ export function ProductSpecifications() {
 function SpecificationRow({
   row,
   canDelete,
+  parameterInputRef,
+  onFocus,
+  onBlur,
   onDelete,
   onUpdate
 }: {
   row: ProductSpecificationRow;
   canDelete: boolean;
+  parameterInputRef: (input: HTMLTextAreaElement | null) => void;
+  onFocus: () => void;
+  onBlur: (event: FocusEvent<HTMLTextAreaElement>) => void;
   onDelete: () => void;
   onUpdate: (key: 'parameter' | 'specification' | 'tolerance', value: string) => void;
 }) {
@@ -180,6 +222,9 @@ function SpecificationRow({
           className="block min-h-10 w-full resize-none bg-transparent px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
           rows={1}
           value={row.parameter}
+          ref={parameterInputRef}
+          onFocus={onFocus}
+          onBlur={onBlur}
           onChange={(event) => onUpdate('parameter', event.target.value)}
         />
       </td>
@@ -188,6 +233,8 @@ function SpecificationRow({
           className="block min-h-10 w-full resize-none bg-transparent px-3 py-2 outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
           rows={1}
           value={row.specification}
+          onFocus={onFocus}
+          onBlur={onBlur}
           onChange={(event) => onUpdate('specification', event.target.value)}
         />
       </td>
@@ -196,6 +243,8 @@ function SpecificationRow({
           className="block min-h-10 w-full resize-none bg-transparent px-3 py-2 outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
           rows={1}
           value={row.tolerance}
+          onFocus={onFocus}
+          onBlur={onBlur}
           onChange={(event) => onUpdate('tolerance', event.target.value)}
         />
       </td>
