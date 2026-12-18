@@ -61,15 +61,16 @@ function validationColumnIds(table) {
   return ids;
 }
 
-function hasAllValidationResultsPassed(tables) {
+function hasAllTestResultsPassed(tables) {
   const results = tables.flatMap((table) => {
-    const ids = validationColumnIds(table);
-    if (!ids.required || !ids.observed || !ids.results) return [];
-    const testNameId = ids.testName || table.columns[0]?.id || '';
+    const headerRow = table.rows?.[0];
+    const resultIds = (table.columns || [])
+      .filter((column) => ['result', 'results'].includes(String(headerRow?.cells?.[column.id] || column.label || '').trim().toLowerCase()))
+      .map((column) => column.id);
+    if (!resultIds.length) return [];
     return (table.rows || []).slice(1)
-      .filter((row) => [testNameId, ids.required, ids.tolerance, ids.observed, ids.results]
-        .some((columnId) => columnId && String(row.cells?.[columnId] || '').trim()))
-      .map((row) => String(row.cells?.[ids.results] || '').trim().toLowerCase());
+      .filter((row) => Object.values(row.cells || {}).some((value) => String(value || '').trim()))
+      .flatMap((row) => resultIds.map((columnId) => String(row.cells?.[columnId] || '').trim().toLowerCase()));
   });
   return results.length > 0 && results.every((result) => result === 'pass');
 }
@@ -97,8 +98,8 @@ export const completeTestingValidation = asyncHandler(async (req, res) => {
   const data = await TestingValidation.findOne({ project: project._id });
   if (!data?.tables?.length) { res.status(409); throw new Error('Testing & Validation data is required'); }
   const evaluatedTables = applyValidationResults(data.tables);
-  if (!hasAllValidationResultsPassed(evaluatedTables)) {
-    res.status(409); throw new Error('All Testing & Validation results must be Pass before completing the stage');
+  if (!hasAllTestResultsPassed(evaluatedTables)) {
+    res.status(409); throw new Error('All Testing & Validation test results must be Pass before completing the stage');
   }
   const stageIndex = project.stages.findIndex((stage) => stage.name.toLowerCase() === 'testing & validation');
   if (stageIndex < 0) { res.status(404); throw new Error('Testing & Validation stage is not configured'); }
