@@ -10,7 +10,7 @@ import { StageResponseBuilder } from '../../../components/stageResponses/StageRe
 import { useToast } from '../../../components/ToastProvider';
 import { useStageCompletion } from '../../../hooks/useStageCompletion';
 import { useDebouncedAutosave } from '../../../hooks/useDebouncedAutosave';
-import { fetchProductSpecifications } from '../../../services/productSpecificationsService';
+import { defaultProductSpecificationRows, fetchProductSpecifications } from '../../../services/productSpecificationsService';
 import type { ProductSpecificationRow } from '../../../services/productSpecificationsService';
 import { fetchProjectAttachments, uploadProjectAttachment, type ProjectAttachment } from '../../../services/attachmentService';
 import { resolveFileUrl } from '../../../utils/fileActions';
@@ -26,31 +26,20 @@ import type { Project } from '../../../types';
 
 
 function makeDefaultTables(specifications: ProductSpecificationRow[]) {
-  const specs = specifications.filter((row) => row.parameter.trim() && (row.specification.trim() || row.tolerance.trim()));
+  const defaultRowIds = new Set(defaultProductSpecificationRows.map((row) => row.id));
+  const specs = specifications.filter((row) =>
+    row.parameter.trim()
+    && (row.specification.trim() || row.tolerance.trim() || !defaultRowIds.has(row.id))
+  );
   if (specs.length === 0) return [];
-
-  // Create a map from parameter to specification and tolerance values
-  const parameterMap = new Map<string, { specification: string, tolerance: string }>();
-  specs.forEach((row) => {
-    const key = row.parameter.trim();
-    if (!parameterMap.has(key)) {
-      parameterMap.set(key, { specification: '', tolerance: '' });
-    }
-    if (row.specification) {
-      parameterMap.get(key)!.specification = row.specification;
-    }
-    if (row.tolerance) {
-      parameterMap.get(key)!.tolerance = row.tolerance;
-    }
-  });
 
   return [
     makeTable('Validation', [
       ['Test Name', 'Required Parameter', 'Tolerance', 'Observed Parameter', 'Results'],
-      ...Array.from(parameterMap.entries()).map(([parameter, values]) => [
-        parameter,
-        values.specification || '',
-        values.tolerance || '',
+      ...specs.map((row) => [
+        row.parameter,
+        row.specification,
+        row.tolerance,
         '',
         ''
       ])
@@ -489,9 +478,6 @@ function hydrateValidationTables(tables: BenchmarkingTableData[], specifications
     }
     return [...tables, ...defaultTables];
   }
-  const specificationMap = new Map(
-    specifications.map((row) => [normalizeParameter(row.parameter), row])
-  );
   return tables.map((table) => {
     if (!isValidationTable(table)) return table;
     const ids = validationColumnIds(table);
@@ -499,42 +485,47 @@ function hydrateValidationTables(tables: BenchmarkingTableData[], specifications
     const requiredId = ids.required;
     const toleranceId = ids.tolerance;
     if (!testNameId || !requiredId) return table;
-    const existingNames = new Set(table.rows.slice(1).map((row) => normalizeParameter(row.cells[testNameId] || '')));
-    const newRows = specifications
-      .filter((specification) => specification.parameter.trim() && !existingNames.has(normalizeParameter(specification.parameter)))
-      .map((specification) => {
-        const cells = table.columns.reduce<Record<string, string>>((result, column) => {
-          result[column.id] = '';
-          return result;
-        }, {});
-        cells[testNameId] = specification.parameter;
-        cells[requiredId] = specification.specification;
-        if (toleranceId) cells[toleranceId] = specification.tolerance;
-        return { id: makeId('row'), cells };
-      });
+    const populatedRows = table.rows.slice(1).filter((row) => (row.cells[testNameId] || '').trim());
+    const unassignedRows = [...populatedRows];
+    const orderedRows: BenchmarkingTableData['rows'] = [];
 
-    const populatedRows = table.rows.map((row, index) => {
-      if (index === 0) return row;
-      if (!(row.cells[testNameId] || '').trim()) return null;
-      return row;
-    }).filter((row): row is BenchmarkingTableData['rows'][number] => row !== null);
+    specifications.filter((specification) => specification.parameter.trim()).forEach((specification) => {
+      const parameter = normalizeParameter(specification.parameter);
+      const exactIndex = unassignedRows.findIndex((row) =>
+        normalizeParameter(row.cells[testNameId] || '') === parameter
+        && normalizeParameter(row.cells[requiredId] || '') === normalizeParameter(specification.specification)
+        && normalizeParameter(toleranceId ? row.cells[toleranceId] || '' : '') === normalizeParameter(specification.tolerance)
+      );
+      const matchingIndex = exactIndex >= 0
+        ? exactIndex
+        : unassignedRows.findIndex((row) => normalizeParameter(row.cells[testNameId] || '') === parameter);
+      const existing = matchingIndex >= 0 ? unassignedRows.splice(matchingIndex, 1)[0] : null;
 
-    return {
-      ...table,
-      rows: [...populatedRows.map((row, index) => {
-        if (index === 0) return row;
-        const specification = specificationMap.get(normalizeParameter(row.cells[testNameId] || ''))
-          || specifications[index - 1];
-        if (!specification) return row;
-        return {
-          ...row,
+      if (existing) {
+        orderedRows.push({
+          ...existing,
           cells: {
-            ...row.cells,
+            ...existing.cells,
             [requiredId]: specification.specification,
             ...(toleranceId ? { [toleranceId]: specification.tolerance } : {})
           }
-        };
-      }), ...newRows]
+        });
+        return;
+      }
+
+      const cells = table.columns.reduce<Record<string, string>>((result, column) => {
+        result[column.id] = '';
+        return result;
+      }, {});
+      cells[testNameId] = specification.parameter;
+      cells[requiredId] = specification.specification;
+      if (toleranceId) cells[toleranceId] = specification.tolerance;
+      orderedRows.push({ id: makeId('row'), cells });
+    });
+
+    return {
+      ...table,
+      rows: [table.rows[0], ...orderedRows, ...unassignedRows]
     };
   });
 }
