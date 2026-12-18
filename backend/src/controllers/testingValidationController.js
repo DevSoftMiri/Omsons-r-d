@@ -28,24 +28,50 @@ function validateTables(tables) {
 
 function applyValidationResults(tables) {
   return tables.map((table) => {
-    const headers = Object.fromEntries((table.columns || []).map((column) => [String(column.label || '').trim().toLowerCase(), column.id]));
-    const required = headers['required parameter'];
-    const tolerance = headers.tolerance;
-    const observed = headers['observed parameter'];
-    const results = headers.results;
-    if (!required || !observed || !results) return table;
+    const ids = validationColumnIds(table);
+    if (!ids.required || !ids.observed || !ids.results) return table;
     return { ...table, rows: table.rows.map((row, index) => {
       if (index === 0) return row;
-      const target = extractNumber(row.cells?.[required]);
-      const allowed = tolerance ? extractNumber(row.cells?.[tolerance]) : null;
-      const measured = extractNumber(row.cells?.[observed]);
-      const observedValue = String(row.cells?.[observed] || '').trim().toLowerCase();
-      const result = !String(row.cells?.[observed] || '').trim() ? 'Pending'
-        : !String(row.cells?.[tolerance] || '').trim() ? (observedValue === 'yes' ? 'Pass' : observedValue === 'no' ? 'Fail' : 'Pending')
+      const requiredValue = String(row.cells?.[ids.required] || '').trim();
+      const toleranceValue = String(row.cells?.[ids.tolerance] || '').trim();
+      const observedValue = String(row.cells?.[ids.observed] || '').trim().toLowerCase();
+      const target = extractNumber(requiredValue);
+      const allowed = extractNumber(toleranceValue);
+      const measured = extractNumber(observedValue);
+      const result = !requiredValue || !observedValue ? 'Pending'
+        : !toleranceValue ? (observedValue === 'yes' ? 'Pass' : observedValue === 'no' ? 'Fail' : 'Pending')
         : [target, allowed, measured].every(Number.isFinite) && allowed >= 0 ? (Math.abs(measured - target) <= allowed ? 'Pass' : 'Fail') : 'Pending';
-      return { ...row, cells: { ...row.cells, [results]: result } };
+      return { ...row, cells: { ...row.cells, [ids.results]: result } };
     }) };
   });
+}
+
+function validationColumnIds(table) {
+  const ids = { testName: '', required: '', tolerance: '', observed: '', results: '' };
+  const headerRow = table.rows?.[0];
+  if (!headerRow) return ids;
+  (table.columns || []).forEach((column) => {
+    const header = String(headerRow.cells?.[column.id] || column.label || '').trim().toLowerCase();
+    if (header === 'test name' || header === 'parameter') ids.testName = column.id;
+    if (header === 'required parameter') ids.required = column.id;
+    if (header === 'tolerance') ids.tolerance = column.id;
+    if (header === 'observed parameter') ids.observed = column.id;
+    if (header === 'results') ids.results = column.id;
+  });
+  return ids;
+}
+
+function hasAllValidationResultsPassed(tables) {
+  const results = tables.flatMap((table) => {
+    const ids = validationColumnIds(table);
+    if (!ids.required || !ids.observed || !ids.results) return [];
+    const testNameId = ids.testName || table.columns[0]?.id || '';
+    return (table.rows || []).slice(1)
+      .filter((row) => [testNameId, ids.required, ids.tolerance, ids.observed, ids.results]
+        .some((columnId) => columnId && String(row.cells?.[columnId] || '').trim()))
+      .map((row) => String(row.cells?.[ids.results] || '').trim().toLowerCase());
+  });
+  return results.length > 0 && results.every((result) => result === 'pass');
 }
 
 export const getTestingValidation = asyncHandler(async (req, res) => {
@@ -70,6 +96,10 @@ export const completeTestingValidation = asyncHandler(async (req, res) => {
   const project = await findAccessibleProject(req, res);
   const data = await TestingValidation.findOne({ project: project._id });
   if (!data?.tables?.length) { res.status(409); throw new Error('Testing & Validation data is required'); }
+  const evaluatedTables = applyValidationResults(data.tables);
+  if (!hasAllValidationResultsPassed(evaluatedTables)) {
+    res.status(409); throw new Error('All Testing & Validation results must be Pass before completing the stage');
+  }
   const stageIndex = project.stages.findIndex((stage) => stage.name.toLowerCase() === 'testing & validation');
   if (stageIndex < 0) { res.status(404); throw new Error('Testing & Validation stage is not configured'); }
   const previousComplete = stageIndex === 0 || project.stages.slice(0, stageIndex).every((stage) => stage.status === 'Completed');
@@ -77,6 +107,8 @@ export const completeTestingValidation = asyncHandler(async (req, res) => {
   data.reviewStatus = 'completed';
   data.completedAt = new Date();
   data.updatedBy = req.user._id;
+  data.tables = evaluatedTables;
+  data.markModified('tables');
   project.stages[stageIndex].status = 'Completed';
   project.stages[stageIndex].progress = 100;
   project.stages[stageIndex].completedAt = new Date();

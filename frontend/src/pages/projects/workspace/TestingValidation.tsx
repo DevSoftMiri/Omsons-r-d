@@ -153,8 +153,10 @@ export function TestingValidation() {
     () => hydrateValidationTables(tables, sourceSpecifications).map(applyValidationResults),
     [tables, sourceSpecifications]
   );
-  const hasFailingResult = useMemo(() => tables.some(hasFailResult), [tables]);
-  const canComplete = canEditTestValues && tables.length >= 2 && hasMeaningfulData && !hasFailingResult && saveState === 'Saved';
+  const hasValidationTable = displayTables.some(isValidationTable);
+  const allValidationResultsPassed = hasAllValidationResultsPassed(displayTables);
+  const hasFailingResult = useMemo(() => displayTables.some(hasFailResult), [displayTables]);
+  const canComplete = canEditTestValues && hasValidationTable && hasMeaningfulData && allValidationResultsPassed && !hasFailingResult && saveState === 'Saved';
 
   function updateTable(table: BenchmarkingTableData) {
     setTables((current) => current.map((candidate) => candidate._id === table._id ? applyValidationResults(table) : candidate));
@@ -219,8 +221,9 @@ export function TestingValidation() {
 
   function handleCompleteStage() {
     const missing = [
-      tables.length < 2 ? 'Key Features and Validation tables' : '',
+      !hasValidationTable ? 'Testing & Validation table' : '',
       !hasMeaningfulData ? 'Testing and validation data' : '',
+      !allValidationResultsPassed ? 'All validation results must be Pass' : '',
       hasFailingResult ? 'Resolve failed results' : '',
       saveState !== 'Saved' ? 'Saved changes' : ''
     ].filter(Boolean);
@@ -284,8 +287,8 @@ export function TestingValidation() {
           </span>
         </div>
         <div className="text-right">
-          <p className={`mb-2 h-5 overflow-hidden text-sm font-semibold text-amber-700 ${canComplete || !canEditTestValues ? 'invisible' : ''}`}>Add validation data, save changes and resolve failed results before completing this stage.</p>
-          <button className={`primary-button h-10 min-w-72 justify-center ${!canComplete ? 'cursor-not-allowed bg-slate-300 hover:bg-slate-300' : ''}`} aria-disabled={!canComplete} disabled={!canEditTestValues} onClick={handleCompleteStage}>
+          <p className={`mb-2 h-5 overflow-hidden text-sm font-semibold text-amber-700 ${canComplete || !canEditTestValues ? 'invisible' : ''}`}>Save changes and ensure every validation result is Pass before completing this stage.</p>
+          <button className={`primary-button h-10 min-w-72 justify-center ${!canComplete ? 'cursor-not-allowed bg-slate-300 hover:bg-slate-300' : ''}`} aria-disabled={!canComplete} disabled={!canComplete} onClick={handleCompleteStage}>
             <Check size={18} />
             Mark Testing & Validation Complete
           </button>
@@ -437,6 +440,20 @@ function hasFailResult(table: BenchmarkingTableData) {
     .filter((column) => (table.rows[0]?.cells[column.id] || '').trim().toLowerCase() === 'results')
     .map((column) => column.id);
   return table.rows.slice(1).some((row) => resultColumnIds.some((columnId) => row.cells[columnId]?.trim().toLowerCase() === 'fail'));
+}
+
+function hasAllValidationResultsPassed(tables: BenchmarkingTableData[]) {
+  const validationRows = tables
+    .filter(isValidationTable)
+    .flatMap((table) => {
+      const ids = validationColumnIds(table);
+      const testNameId = ids.testName || table.columns[0]?.id || '';
+      return table.rows.slice(1).filter((row) =>
+        [testNameId, ids.required, ids.tolerance, ids.observed, ids.results]
+          .some((columnId) => columnId && (row.cells[columnId] || '').trim())
+      ).map((row) => row.cells[ids.results] || '');
+    });
+  return validationRows.length > 0 && validationRows.every((result) => result.trim().toLowerCase() === 'pass');
 }
 
 function isValidationTable(table: BenchmarkingTableData) {
