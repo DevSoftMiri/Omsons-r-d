@@ -18,7 +18,10 @@ export function BenchmarkingTable({
   editableColumnLabels = false,
   isCellEditable,
   rowActions,
-  readOnly = false
+  readOnly = false,
+  hideColumnLetters = false,
+  cellEditor,
+  fitToViewport = false
 }: {
   index: number;
   table: BenchmarkingTableData;
@@ -32,6 +35,9 @@ export function BenchmarkingTable({
   isCellEditable?: (rowIndex: number, columnId: string) => boolean;
   rowActions?: (rowIndex: number, rowId: string) => ReactNode;
   readOnly?: boolean;
+  hideColumnLetters?: boolean;
+  cellEditor?: (rowIndex: number, columnId: string) => 'yes-no' | 'readonly' | undefined;
+  fitToViewport?: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState(table.name);
@@ -208,6 +214,9 @@ export function BenchmarkingTable({
         editableColumnLabels={editableColumnLabels}
         isCellEditable={isCellEditable}
         rowActions={rowActions}
+        hideColumnLetters={hideColumnLetters}
+        cellEditor={cellEditor}
+        fitToViewport={fitToViewport}
         onColumnLabelChange={readOnly ? () => undefined : updateColumnLabel}
       />
       <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2 text-xs text-slate-400">

@@ -10,7 +10,8 @@ import { StageResponseBuilder } from '../../../components/stageResponses/StageRe
 import { useToast } from '../../../components/ToastProvider';
 import { useStageCompletion } from '../../../hooks/useStageCompletion';
 import { useDebouncedAutosave } from '../../../hooks/useDebouncedAutosave';
-import { readProductSpecifications } from '../../../services/productSpecificationsService';
+import { fetchProductSpecifications } from '../../../services/productSpecificationsService';
+import type { ProductSpecificationRow } from '../../../services/productSpecificationsService';
 import { fetchProjectAttachments, uploadProjectAttachment, type ProjectAttachment } from '../../../services/attachmentService';
 import { resolveFileUrl } from '../../../utils/fileActions';
 import { showMissingFieldsToast } from '../../../utils/requiredFields';
@@ -23,26 +24,36 @@ import { readStageResponses } from '../../../services/stageResponseService';
 import { upsertProject } from '../../../store';
 import type { Project } from '../../../types';
 
-type StoredValidation = {
-  tables: BenchmarkingTableData[];
-  findings?: string;
-  nextSteps?: string[];
-  lastSaved: string;
-};
 
-function makeDefaultTables(projectCode: string) {
-  const specifications = readProductSpecifications(projectCode).rows.filter((row) => row.parameter.trim() || row.specification.trim());
+function makeDefaultTables(specifications: ProductSpecificationRow[]) {
+  const specs = specifications.filter((row) => row.parameter.trim() && (row.specification.trim() || row.tolerance.trim()));
+  if (specs.length === 0) return [];
+
+  // Create a map from parameter to specification and tolerance values
+  const parameterMap = new Map<string, { specification: string, tolerance: string }>();
+  specs.forEach((row) => {
+    const key = row.parameter.trim();
+    if (!parameterMap.has(key)) {
+      parameterMap.set(key, { specification: '', tolerance: '' });
+    }
+    if (row.specification) {
+      parameterMap.get(key)!.specification = row.specification;
+    }
+    if (row.tolerance) {
+      parameterMap.get(key)!.tolerance = row.tolerance;
+    }
+  });
+
   return [
-    makeTable('Key Features', [
-      ['Key Features', 'Checkbox', 'Results'],
-      ['• Advanced microprocessor-based auto-tuning PID controller for precise temperature control', '', 'Pass'],
-      ['• High thermal stability up to ±0.5°C with reliable performance', '', 'Fail'],
-      ['• Fine temperature control with 0.1°C resolution', '', ''],
-      ['• PT100 RTD sensor for accurate temperature measurement', '', '']
-    ]),
     makeTable('Validation', [
       ['Test Name', 'Required Parameter', 'Tolerance', 'Observed Parameter', 'Results'],
-      ...specifications.map((row) => [row.parameter, row.specification, '', '', ''])
+      ...Array.from(parameterMap.entries()).map(([parameter, values]) => [
+        parameter,
+        values.specification || '',
+        values.tolerance || '',
+        '',
+        ''
+      ])
     ])
   ];
 }
@@ -53,7 +64,7 @@ export function TestingValidation() {
   const { completeStage } = useStageCompletion(project);
   const { showToast } = useToast();
   const userRole = useAppSelector((state) => state.auth.user?.role);
-  const canEditTestValues = userRole === 'auditor';
+  const canEditTestValues = userRole === 'auditor' || userRole === 'admin';
   const [tables, setTables] = useState<BenchmarkingTableData[]>([]);
   const [backendReady, setBackendReady] = useState(false);
   const [lastSaved, setLastSaved] = useState('');
@@ -62,11 +73,37 @@ export function TestingValidation() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<BenchmarkingTableData | null>(null);
   const [testReports, setTestReports] = useState<ProjectAttachment[]>([]);
+  const [sourceSpecifications, setSourceSpecifications] = useState<ProductSpecificationRow[]>([]);
+  const specificationsRef = useRef<ProductSpecificationRow[]>([]);
   const didMount = useRef(false);
 
   useEffect(() => {
-    if (!hasTestingValidationBackend()) return;
     let active = true;
+
+    // Auto-populate the Validation table from Product Specifications so
+    // technical specifications flow into Testing & Validation automatically.
+    // Only populate when tables are empty so the auditor's own edits are
+    // never overwritten on re-render.
+    fetchProductSpecifications(project.productCode).then((saved) => {
+      if (!active) return;
+      const specifications = saved.rows.filter((row) => row.parameter.trim() || row.specification.trim());
+      specificationsRef.current = specifications;
+      setSourceSpecifications(specifications);
+      if (specifications.length > 0) {
+        setTables((current) => current.length === 0
+          ? makeDefaultTables(specifications)
+          : hydrateValidationTables(current, specifications).map(applyValidationResults));
+      }
+    }).catch((error: unknown) => {
+      if (!active) return;
+      showToast({
+        tone: 'error',
+        title: 'Unable to load Product Specifications',
+        message: error instanceof Error ? error.message : 'Could not load the saved technical specifications.'
+      });
+    });
+
+    if (!hasTestingValidationBackend()) return;
     fetchTestingValidation(project.productCode)
       .then(async (workbook) => {
         if (!active) return;
@@ -79,7 +116,10 @@ export function TestingValidation() {
           nextTables = blocks.filter((block): block is Extract<typeof block, { type: 'table' }> => block.type === 'table').map((block) => block.table);
         }
         if (active) {
-          setTables(nextTables.map(applyValidationResults));
+          // Backend data takes priority over auto-populated defaults.
+          if (nextTables.length > 0) {
+            setTables(hydrateValidationTables(nextTables.map(normalizeValidationTable), specificationsRef.current).map(applyValidationResults));
+          }
           setLastSaved(workbook.updatedAt || '');
           setBackendReady(true);
         }
@@ -109,11 +149,26 @@ export function TestingValidation() {
     () => tables.some((table) => table.rows.slice(1).some((row) => Object.values(row.cells).some((value) => value.trim()))),
     [tables]
   );
+  const displayTables = useMemo(
+    () => hydrateValidationTables(tables, sourceSpecifications).map(applyValidationResults),
+    [tables, sourceSpecifications]
+  );
   const hasFailingResult = useMemo(() => tables.some(hasFailResult), [tables]);
   const canComplete = canEditTestValues && tables.length >= 2 && hasMeaningfulData && !hasFailingResult && saveState === 'Saved';
 
   function updateTable(table: BenchmarkingTableData) {
     setTables((current) => current.map((candidate) => candidate._id === table._id ? applyValidationResults(table) : candidate));
+  }
+
+  function updateObservedValue(table: BenchmarkingTableData, rowId: string, value: string) {
+    const ids = validationColumnIds(table);
+    if (!ids.observed) return;
+    updateTable({
+      ...table,
+      rows: table.rows.map((row) => row.id === rowId
+        ? { ...row, cells: { ...row.cells, [ids.observed]: value } }
+        : row)
+    });
   }
 
   async function attachTestReport(rowId: string, file: File) {
@@ -176,7 +231,7 @@ export function TestingValidation() {
   }
 
   return (
-    <div className="mx-auto min-w-0 max-w-full space-y-4 overflow-hidden text-sm 2xl:max-w-[1500px]">
+    <div className="mx-auto min-w-0 max-w-full space-y-4 overflow-visible text-sm 2xl:max-w-[1500px]">
       <TopCrumbs title={project.name} code={project.productCode} />
       <ProjectStageHeader project={project} currentStage="Testing & Validation" />
       <StageResponseBuilder projectCode={project.productCode} stageName="Testing & Validation" mode="controls" />
@@ -189,7 +244,17 @@ export function TestingValidation() {
         {canEditTestValues ? <button className="primary-button h-10" onClick={() => setShowAddModal(true)}><Plus size={18} />Add Table</button> : null}
       </section>
 
-      {tables.map((table, index) => (
+      {displayTables.map((table, index) => isValidationTable(table) ? (
+        <ValidationResultsTable
+          key={table._id}
+          index={index}
+          table={table}
+          canEdit={canEditTestValues}
+          reports={testReports}
+          onObservedValueChange={(rowId, value) => updateObservedValue(table, rowId, value)}
+          onAttachReport={attachTestReport}
+        />
+      ) : (
         <BenchmarkingTable
           key={table._id}
           index={index}
@@ -200,8 +265,6 @@ export function TestingValidation() {
           onExportCsv={exportCsv}
           onImportCsv={importCsv}
           onSelectCell={setSelectedCell}
-          isCellEditable={(rowIndex, columnId) => canEditTestValues && !isValidationResultColumn(table, rowIndex, columnId)}
-          rowActions={canEditTestValues && table.name.trim().toLowerCase() === 'validation' ? (rowIndex, rowId) => rowIndex === 0 ? <span className="font-extrabold text-black">Test Report</span> : <TestReportAction report={testReports.find((item) => item.sectionId === rowId)} onAttach={(file) => attachTestReport(rowId, file)} /> : undefined}
           readOnly={!canEditTestValues}
         />
       ))}
@@ -249,6 +312,91 @@ function TestReportAction({ report, onAttach }: { report?: ProjectAttachment; on
   );
 }
 
+function ValidationResultsTable({
+  index,
+  table,
+  canEdit,
+  reports,
+  onObservedValueChange,
+  onAttachReport
+}: {
+  index: number;
+  table: BenchmarkingTableData;
+  canEdit: boolean;
+  reports: ProjectAttachment[];
+  onObservedValueChange: (rowId: string, value: string) => void;
+  onAttachReport: (rowId: string, file: File) => void;
+}) {
+  const ids = validationColumnIds(table);
+  const testNameId = ids.testName || table.columns[0]?.id || '';
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-soft">
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+        <h3 className="font-bold text-slate-800">{index + 1}. Product Specification Validation</h3>
+        <span className="text-xs text-slate-500">Required values and tolerance are from Product Specifications</span>
+      </div>
+      <div className="w-full overflow-x-auto">
+        <table className="min-w-[900px] w-full border-collapse text-sm">
+          <thead>
+            <tr className="bg-slate-100 text-left text-xs font-bold uppercase text-slate-600">
+              <th className="border border-slate-200 px-3 py-2">Test Name</th>
+              <th className="border border-slate-200 px-3 py-2">Required Parameter</th>
+              <th className="border border-slate-200 px-3 py-2">Tolerance (+/-)</th>
+              <th className="border border-slate-200 px-3 py-2">Observed Parameter</th>
+              <th className="border border-slate-200 px-3 py-2">Results</th>
+              <th className="border border-slate-200 px-3 py-2">Test Report</th>
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.slice(1).map((row) => {
+              const tolerance = ids.tolerance ? row.cells[ids.tolerance] || '' : '';
+              const result = ids.results ? row.cells[ids.results] || 'Pending' : 'Pending';
+              const report = reports.find((item) => item.sectionId === row.id);
+              return (
+                <tr key={row.id}>
+                  <td className="border border-slate-200 px-3 py-2 font-medium">{row.cells[testNameId] || ''}</td>
+                  <td className="border border-slate-200 px-3 py-2">{row.cells[ids.required] || ''}</td>
+                  <td className="border border-slate-200 px-3 py-2">{tolerance}</td>
+                  <td className="border border-slate-200 p-0">
+                    {tolerance.trim() ? (
+                      <input
+                        className="h-10 w-full bg-transparent px-3 outline-none focus:ring-2 focus:ring-inset focus:ring-primary disabled:text-slate-500"
+                        aria-label={`Observed parameter for ${row.cells[testNameId] || 'test'}`}
+                        value={ids.observed ? row.cells[ids.observed] || '' : ''}
+                        disabled={!canEdit}
+                        onChange={(event) => onObservedValueChange(row.id, event.target.value)}
+                      />
+                    ) : (
+                      <select
+                        className="h-10 w-full bg-transparent px-3 outline-none focus:ring-2 focus:ring-inset focus:ring-primary disabled:text-slate-500"
+                        aria-label={`Observed result for ${row.cells[testNameId] || 'test'}`}
+                        value={ids.observed ? row.cells[ids.observed] || '' : ''}
+                        disabled={!canEdit}
+                        onChange={(event) => onObservedValueChange(row.id, event.target.value)}
+                      >
+                        <option value="">Select result</option>
+                        <option value="Yes">Yes</option>
+                        <option value="No">No</option>
+                      </select>
+                    )}
+                  </td>
+                  <td className={`border border-slate-200 px-3 py-2 ${result === 'Pass' ? 'bg-emerald-50 text-emerald-800' : result === 'Fail' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-800'}`}>
+                    {result}
+                  </td>
+                  <td className="border border-slate-200 px-3 py-2">
+                    {canEdit ? <TestReportAction report={report} onAttach={(file) => onAttachReport(row.id, file)} /> : report?.name || ''}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 function TopCrumbs({ title, code }: { title: string; code: string }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -292,23 +440,111 @@ function hasFailResult(table: BenchmarkingTableData) {
 }
 
 function isValidationTable(table: BenchmarkingTableData) {
-  if (table.name.trim().toLowerCase() !== 'validation' || !table.rows[0]) return false;
-  const headers = new Set(table.columns.map((column) => (column.label || table.rows[0].cells[column.id] || '').trim().toLowerCase()));
+  if (!table.rows[0]) return false;
+  const headers = new Set(table.columns.map((column) => validationColumnHeader(table, column.id)));
   return ['required parameter', 'tolerance', 'observed parameter', 'results'].every((header) => headers.has(header));
+}
+
+function normalizeValidationTable(table: BenchmarkingTableData) {
+  if (!isValidationTable(table)) return table;
+  const reportColumns = table.columns.filter((column) =>
+    validationColumnHeader(table, column.id) === 'test report'
+  );
+  if (reportColumns.length === 0) return table;
+  const reportIds = new Set(reportColumns.map((column) => column.id));
+  return {
+    ...table,
+    columns: table.columns.filter((column) => !reportIds.has(column.id)),
+    rows: table.rows.map((row) => {
+      const cells = { ...row.cells };
+      reportColumns.forEach((column) => { delete cells[column.id]; });
+      return { ...row, cells };
+    })
+  };
+}
+
+function hydrateValidationTables(tables: BenchmarkingTableData[], specifications: ProductSpecificationRow[]) {
+  if (!specifications.length) return tables;
+  if (!tables.some(isValidationTable)) {
+    const defaultTables = makeDefaultTables(specifications);
+    if (!defaultTables.length) return tables;
+    if (tables.some((table) => table.name.trim().toLowerCase() === 'validation')) {
+      defaultTables[0].name = 'Technical Specification Validation';
+    }
+    return [...tables, ...defaultTables];
+  }
+  const specificationMap = new Map(
+    specifications.map((row) => [normalizeParameter(row.parameter), row])
+  );
+  return tables.map((table) => {
+    if (!isValidationTable(table)) return table;
+    const ids = validationColumnIds(table);
+    const testNameId = ids.testName || table.columns[0]?.id || '';
+    const requiredId = ids.required;
+    const toleranceId = ids.tolerance;
+    if (!testNameId || !requiredId) return table;
+    const existingNames = new Set(table.rows.slice(1).map((row) => normalizeParameter(row.cells[testNameId] || '')));
+    const newRows = specifications
+      .filter((specification) => specification.parameter.trim() && !existingNames.has(normalizeParameter(specification.parameter)))
+      .map((specification) => {
+        const cells = table.columns.reduce<Record<string, string>>((result, column) => {
+          result[column.id] = '';
+          return result;
+        }, {});
+        cells[testNameId] = specification.parameter;
+        cells[requiredId] = specification.specification;
+        if (toleranceId) cells[toleranceId] = specification.tolerance;
+        return { id: makeId('row'), cells };
+      });
+
+    const populatedRows = table.rows.map((row, index) => {
+      if (index === 0) return row;
+      if (!(row.cells[testNameId] || '').trim()) return null;
+      return row;
+    }).filter((row): row is BenchmarkingTableData['rows'][number] => row !== null);
+
+    return {
+      ...table,
+      rows: [...populatedRows.map((row, index) => {
+        if (index === 0) return row;
+        const specification = specificationMap.get(normalizeParameter(row.cells[testNameId] || ''))
+          || specifications[index - 1];
+        if (!specification) return row;
+        return {
+          ...row,
+          cells: {
+            ...row.cells,
+            [requiredId]: specification.specification,
+            ...(toleranceId ? { [toleranceId]: specification.tolerance } : {})
+          }
+        };
+      }), ...newRows]
+    };
+  });
+}
+
+function normalizeParameter(value: string) {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function validationColumnIds(table: BenchmarkingTableData) {
   const headerRow = table.rows[0];
-  const ids = { required: '', tolerance: '', observed: '', results: '' };
+  const ids = { testName: '', required: '', tolerance: '', observed: '', results: '' };
   if (!headerRow) return ids;
   table.columns.forEach((column) => {
-    const header = (column.label || headerRow.cells[column.id] || '').trim().toLowerCase();
+    const header = validationColumnHeader(table, column.id);
+    if (header === 'test name' || header === 'parameter') ids.testName = column.id;
     if (header === 'required parameter') ids.required = column.id;
     if (header === 'tolerance') ids.tolerance = column.id;
     if (header === 'observed parameter') ids.observed = column.id;
     if (header === 'results') ids.results = column.id;
   });
   return ids;
+}
+
+function validationColumnHeader(table: BenchmarkingTableData, columnId: string) {
+  const headerCell = table.rows[0]?.cells[columnId]?.trim();
+  return (headerCell || table.columns.find((column) => column.id === columnId)?.label || '').trim().toLowerCase();
 }
 
 function applyValidationResults(table: BenchmarkingTableData) {
@@ -324,10 +560,6 @@ function applyValidationResults(table: BenchmarkingTableData) {
       }
     })
   };
-}
-
-function isValidationResultColumn(table: BenchmarkingTableData, rowIndex: number, columnId: string) {
-  return rowIndex > 0 && isValidationTable(table) && validationColumnIds(table).results === columnId;
 }
 
 function parseCsv(csv: string) {

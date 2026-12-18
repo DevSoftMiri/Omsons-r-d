@@ -2,6 +2,7 @@ export interface ProductSpecificationRow {
   id: string;
   parameter: string;
   specification: string;
+  tolerance: string;
 }
 
 export interface ProductSpecificationsData {
@@ -11,27 +12,28 @@ export interface ProductSpecificationsData {
 }
 
 export const defaultProductSpecificationRows: ProductSpecificationRow[] = [
-  { id: 'capacity', parameter: 'Capacity', specification: '' },
-  { id: 'power-consumption', parameter: 'Power Consumption', specification: '' },
-  { id: 'temperature-range', parameter: 'Temperature Range', specification: '' },
-  { id: 'temperature-accuracy', parameter: 'Temperature Accuracy', specification: '' },
-  { id: 'temperature-uniformity', parameter: 'Temperature Uniformity', specification: '' },
-  { id: 'control-type', parameter: 'Control Type', specification: '' },
-  { id: 'display-type', parameter: 'Display Type', specification: '' },
-  { id: 'setpoint-control-resolution', parameter: 'Setpoint / Control Resolution', specification: '' },
-  { id: 'timer-range', parameter: 'Timer Range', specification: '' },
-  { id: 'timer-resolution', parameter: 'Timer Resolution', specification: '' },
-  { id: 'heating-element', parameter: 'Heating Element', specification: '' },
-  { id: 'temperature-sensor', parameter: 'Temperature Sensor', specification: '' },
-  { id: 'keypad-type', parameter: 'Keypad Type', specification: '' },
-  { id: 'indicator-leds', parameter: 'Indicator LEDs', specification: '' },
-  { id: 'alarm-system', parameter: 'Alarm System', specification: '' },
-  { id: 'power-supply', parameter: 'Power Supply', specification: '' },
-  { id: 'chamber-material', parameter: 'Chamber Material', specification: '' },
-  { id: 'outer-body', parameter: 'Outer Body', specification: '' },
-  { id: 'construction', parameter: 'Construction', specification: '' },
-  { id: 'lid-type', parameter: 'Lid Type', specification: '' },
-  { id: 'drain', parameter: 'Drain', specification: '' }
+  // One row per parameter with specification (lower value / text) and tolerance (upper limit)
+  { id: 'capacity', parameter: 'Capacity', specification: '', tolerance: '' },
+  { id: 'power-consumption', parameter: 'Power Consumption', specification: '', tolerance: '' },
+  { id: 'temperature-range', parameter: 'Temperature Range', specification: '', tolerance: '' },
+  { id: 'temperature-accuracy', parameter: 'Temperature Accuracy', specification: '', tolerance: '' },
+  { id: 'temperature-uniformity', parameter: 'Temperature Uniformity', specification: '', tolerance: '' },
+  { id: 'control-type', parameter: 'Control Type', specification: '', tolerance: '' },
+  { id: 'display-type', parameter: 'Display Type', specification: '', tolerance: '' },
+  { id: 'setpoint-control-resolution', parameter: 'Setpoint / Control Resolution', specification: '', tolerance: '' },
+  { id: 'timer-range', parameter: 'Timer Range', specification: '', tolerance: '' },
+  { id: 'timer-resolution', parameter: 'Timer Resolution', specification: '', tolerance: '' },
+  { id: 'heating-element', parameter: 'Heating Element', specification: '', tolerance: '' },
+  { id: 'temperature-sensor', parameter: 'Temperature Sensor', specification: '', tolerance: '' },
+  { id: 'keypad-type', parameter: 'Keypad Type', specification: '', tolerance: '' },
+  { id: 'indicator-leds', parameter: 'Indicator LEDs', specification: '', tolerance: '' },
+  { id: 'alarm-system', parameter: 'Alarm System', specification: '', tolerance: '' },
+  { id: 'power-supply', parameter: 'Power Supply', specification: '', tolerance: '' },
+  { id: 'chamber-material', parameter: 'Chamber Material', specification: '', tolerance: '' },
+  { id: 'outer-body', parameter: 'Outer Body', specification: '', tolerance: '' },
+  { id: 'construction', parameter: 'Construction', specification: '', tolerance: '' },
+  { id: 'lid-type', parameter: 'Lid Type', specification: '', tolerance: '' },
+  { id: 'drain', parameter: 'Drain', specification: '', tolerance: '' }
 ];
 
 export function productSpecificationsStorageKey(projectCode: string) {
@@ -76,7 +78,8 @@ function normalizeRows(rows: unknown): ProductSpecificationRow[] {
       return {
         id: item.id || `spec-${index + 1}`,
         parameter: String(item.parameter || '').trim(),
-        specification: String(item.specification || '').trim()
+        specification: String(item.specification || '').trim(),
+        tolerance: String(item.tolerance || '').trim()
       };
     })
     .filter((row) => row.parameter || row.specification);

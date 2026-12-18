@@ -7,6 +7,11 @@ function projectQuery(identifier) {
   return mongoose.isValidObjectId(identifier) ? { _id: identifier } : { productCode: identifier };
 }
 
+function extractNumber(value) {
+  const match = String(value || '').match(/[\d,]+(?:\.\d+)?/);
+  return match ? Number(match[0].replace(/,/g, '')) : null;
+}
+
 async function findAccessibleProject(req, res) {
   const project = await Project.findOne(projectQuery(req.params.id));
   if (!project) { res.status(404); throw new Error('Project not found'); }
@@ -28,13 +33,16 @@ function applyValidationResults(tables) {
     const tolerance = headers.tolerance;
     const observed = headers['observed parameter'];
     const results = headers.results;
-    if (!required || !tolerance || !observed || !results) return table;
+    if (!required || !observed || !results) return table;
     return { ...table, rows: table.rows.map((row, index) => {
       if (index === 0) return row;
-      const target = Number(row.cells?.[required]);
-      const allowed = Number(row.cells?.[tolerance]);
-      const measured = Number(row.cells?.[observed]);
-      const result = [target, allowed, measured].every(Number.isFinite) && allowed >= 0 ? (Math.abs(measured - target) <= allowed ? 'Pass' : 'Fail') : 'Pending';
+      const target = extractNumber(row.cells?.[required]);
+      const allowed = tolerance ? extractNumber(row.cells?.[tolerance]) : null;
+      const measured = extractNumber(row.cells?.[observed]);
+      const observedValue = String(row.cells?.[observed] || '').trim().toLowerCase();
+      const result = !String(row.cells?.[observed] || '').trim() ? 'Pending'
+        : !String(row.cells?.[tolerance] || '').trim() ? (observedValue === 'yes' ? 'Pass' : observedValue === 'no' ? 'Fail' : 'Pending')
+        : [target, allowed, measured].every(Number.isFinite) && allowed >= 0 ? (Math.abs(measured - target) <= allowed ? 'Pass' : 'Fail') : 'Pending';
       return { ...row, cells: { ...row.cells, [results]: result } };
     }) };
   });
@@ -47,7 +55,7 @@ export const getTestingValidation = asyncHandler(async (req, res) => {
 });
 
 export const saveTestingValidation = asyncHandler(async (req, res) => {
-  if (req.user.role !== 'Auditor') { res.status(403); throw new Error('Only auditors can edit Testing & Validation data'); }
+  if (!['Auditor', 'Admin'].includes(req.user.role)) { res.status(403); throw new Error('Only auditors or admins can edit Testing & Validation data'); }
   const project = await findAccessibleProject(req, res);
   if (!validateTables(req.body.tables)) { res.status(400); throw new Error('Invalid Testing & Validation tables'); }
   const data = await TestingValidation.findOneAndUpdate(

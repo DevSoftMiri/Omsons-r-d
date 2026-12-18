@@ -56,6 +56,9 @@ export function SpreadsheetGrid({
   onResizeColumn,
   isCellEditable,
   rowActions,
+  hideColumnLetters = false,
+  cellEditor,
+  fitToViewport = false,
 }: {
   table: BenchmarkingTableData;
   selectedCell: SelectedCell | null;
@@ -74,6 +77,9 @@ export function SpreadsheetGrid({
   onResizeColumn: (columnId: string, width: number) => void;
   isCellEditable?: (rowIndex: number, columnId: string) => boolean;
   rowActions?: (rowIndex: number, rowId: string) => ReactNode;
+  hideColumnLetters?: boolean;
+  cellEditor?: (rowIndex: number, columnId: string) => 'yes-no' | 'readonly' | undefined;
+  fitToViewport?: boolean;
   editableColumnLabels?: boolean;
   onColumnLabelChange?: (columnId: string, label: string) => void;
 }) {
@@ -84,6 +90,7 @@ export function SpreadsheetGrid({
   const rowDrag = useRef<{ rowId: string; startY: number; startHeight: number; height: number } | null>(null);
   const [rowPreview, setRowPreview] = useState<{ rowId: string; height: number } | null>(null);
   function rowHeight(row: BenchmarkingTableData['rows'][number]) {
+    if (fitToViewport) return rowPreview?.rowId === row.id ? rowPreview.height : row.id === table.rows[0]?.id ? 30 : 36;
     return rowPreview?.rowId === row.id ? rowPreview.height : row.height;
   }
   function saveRowHeight(rowId: string, height: number | undefined) {
@@ -97,6 +104,16 @@ export function SpreadsheetGrid({
   function columnWidth(width?: number) {
     if (!Number.isFinite(width)) return DEFAULT_COLUMN_WIDTH;
     return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, Math.round(width || DEFAULT_COLUMN_WIDTH)));
+  }
+
+  function fitColumnWidth(index: number) {
+    // Keep the validation sheet readable and close to the original spreadsheet proportions.
+    const widths = [22, 17, 11, 18, 9];
+    return `${widths[index] || 16}%`;
+  }
+
+  function fitActionWidth() {
+    return '19%';
   }
 
   function startColumnResize(event: ReactMouseEvent, columnId: string, width?: number) {
@@ -336,16 +353,16 @@ export function SpreadsheetGrid({
         <span>Rows {currentPage * rowsPerPage + 1}-{Math.min((currentPage + 1) * rowsPerPage, table.rows.length)} of {table.rows.length}</span>
         <button type="button" className="secondary-button" disabled={currentPage === pageCount - 1} onClick={() => setPage(currentPage + 1)}>Next rows</button>
       </div>}
-      <div className="max-h-[65vh] w-full max-w-full overflow-auto rounded-lg border border-[#00494B]">
-        <table className="table-fixed border-collapse text-left text-xs" style={{ width: tableWidth, minWidth: tableWidth, maxWidth: tableWidth }}>
+      <div className={`${fitToViewport ? 'w-full overflow-visible' : 'max-h-[65vh] w-full max-w-full overflow-auto'} rounded-lg border border-[#00494B]`}>
+        <table className="table-fixed border-collapse text-left text-xs" style={fitToViewport ? { width: 'min(100%, 1250px)', minWidth: 0, maxWidth: '1250px' } : { width: tableWidth, minWidth: tableWidth, maxWidth: tableWidth }}>
         <colgroup>
           <col style={{ width: 48, minWidth: 48, maxWidth: 48 }} />
-          {table.columns.map((column) => (
-            <col key={column.id} style={{ width: columnWidth(column.width), minWidth: columnWidth(column.width), maxWidth: columnWidth(column.width) }} />
+          {table.columns.map((column, columnIndex) => (
+            <col key={column.id} style={fitToViewport ? { width: fitColumnWidth(columnIndex) } : { width: columnWidth(column.width), minWidth: columnWidth(column.width), maxWidth: columnWidth(column.width) }} />
           ))}
-          {rowActions ? <col style={{ width: 180, minWidth: 180, maxWidth: 180 }} /> : null}
+          {rowActions ? <col style={fitToViewport ? { width: fitActionWidth() } : { width: 180, minWidth: 180, maxWidth: 180 }} /> : null}
         </colgroup>
-        <thead className="sticky top-0 z-20 bg-white">
+        {!hideColumnLetters && <thead className="sticky top-0 z-20 bg-white">
           <tr>
             <th className="h-9 w-12 border border-[#B3C9CA] bg-white px-1.5 py-2.5 text-center font-extrabold text-black" />
             {table.columns.map((column, index) => (
@@ -393,13 +410,13 @@ export function SpreadsheetGrid({
             ))}
             {rowActions ? <th className="h-9 border border-[#B3C9CA] bg-white px-2 py-2.5 text-center font-extrabold text-black">Test Report</th> : null}
           </tr>
-        </thead>
+        </thead>}
         <tbody>
           {table.rows.slice(currentPage * rowsPerPage, (currentPage + 1) * rowsPerPage).map((row, visibleIndex) => {
             const rowIndex = currentPage * rowsPerPage + visibleIndex;
             return (
             <tr key={row.id}>
-              <th className="relative h-9 w-12 select-none border border-[#B3C9CA] px-1.5 text-center text-xs font-extrabold text-black">
+              <th className={`relative h-9 w-12 select-none border border-[#B3C9CA] px-1.5 text-center text-xs font-extrabold text-black ${hideColumnLetters && rowIndex === 0 ? 'sticky top-0 z-30 bg-white' : ''}`}>
                 <div className="flex items-center justify-center gap-1">
                   <button
                     type="button"
@@ -471,20 +488,40 @@ export function SpreadsheetGrid({
                 const isEditing = editing?.row === rowIndex && editing?.column === columnIndex;
                 const rawValue = row.cells[column.id] || '';
                 const value = evaluateCell(table, rowIndex, columnIndex);
+                const displayValue = rawValue || value;
                 const colorClass = cellClass(rowIndex, column.id, value);
                 return (
                   <td
                     key={column.id}
-                    className={`overflow-hidden border border-[#B3C9CA] p-0 align-top ${inRange ? 'bg-sky-100' : colorClass}`}
+                    className={`overflow-hidden border border-[#B3C9CA] p-0 align-top ${inRange ? 'bg-sky-100' : colorClass} ${hideColumnLetters && rowIndex === 0 ? 'sticky top-0 z-30 bg-white' : ''}`}
                   >
                     <div className="relative min-h-9 overflow-hidden" style={rowHeight(row) !== undefined ? { height: rowHeight(row) } : undefined}>
                       {/* The mirror sizes the cell through normal CSS layout, without measuring or observing the grid. */}
                       <div
                         aria-hidden="true"
                         style={{ fontWeight }}
-                        className={`invisible min-h-9 whitespace-pre-wrap break-words px-2 py-2 text-sm ${rowIndex === 0 && !table.columns.some(column => column.label !== undefined) ? 'font-extrabold' : ''}`}
+                        className={`invisible min-h-9 whitespace-pre-wrap break-words ${fitToViewport ? 'px-1 py-1 text-xs' : 'px-2 py-2 text-sm'} ${rowIndex === 0 && !table.columns.some(column => column.label !== undefined) ? 'font-extrabold' : ''}`}
                       >{`${isEditing ? rawValue : value} `}</div>
-                    <textarea
+                    {cellEditor?.(rowIndex, column.id) === 'readonly' ? (
+                      <div
+                        className={`min-h-9 whitespace-pre-wrap break-words text-black ${fitToViewport ? 'px-1 py-1 text-xs' : 'px-2 py-2 text-sm'}`}
+                        style={{ fontWeight }}
+                        aria-label={`Read-only cell ${rowIndex + 1}`}
+                      >{displayValue}</div>
+                    ) : cellEditor?.(rowIndex, column.id) === 'yes-no' ? (
+                      <select
+                        className={`absolute inset-0 h-full w-full bg-transparent text-black outline-none focus:ring-2 focus:ring-inset focus:ring-primary ${fitToViewport ? 'px-1 py-1 text-xs' : 'px-2 py-2 text-sm'} ${selected ? 'bg-primary/[.06] ring-2 ring-inset ring-primary' : ''}`}
+                        aria-label={`Observed parameter ${rowIndex + 1}`}
+                        value={rawValue}
+                        disabled={!canEdit(rowIndex, columnIndex)}
+                        onChange={(event) => onCellChange(row.id, column.id, event.target.value)}
+                        onFocus={() => onSelectCell({ tableId: table._id, rowId: row.id, columnId: column.id })}
+                      >
+                        <option value="">Select result</option>
+                        <option value="Yes">Yes</option>
+                        <option value="No">No</option>
+                      </select>
+                    ) : <textarea
                       style={{ fontWeight }}
                       className={`absolute inset-0 block h-full w-full resize-none overflow-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-2 text-sm text-black outline-none focus:ring-2 focus:ring-inset focus:ring-primary ${rowIndex === 0 && !table.columns.some(column => column.label !== undefined) ? 'font-extrabold text-black' : ''} ${selected ? 'bg-primary/[.06] ring-2 ring-inset ring-primary' : ''}`}
                       aria-label={`Cell ${columnLetter(columnIndex)}${rowIndex + 1}`}
@@ -530,12 +567,12 @@ export function SpreadsheetGrid({
                       }
                       onKeyDown={(event) => handleKeyDown(event, rowIndex, columnIndex)}
                       onPaste={(event) => handlePaste(event, row.id, column.id)}
-                    />
+                    />}
                     </div>
                   </td>
                 );
               })}
-              {rowActions ? <td className="border border-[#B3C9CA] bg-white p-2 align-middle">{rowActions(rowIndex, row.id)}</td> : null}
+              {rowActions ? <td className={`border border-[#B3C9CA] bg-white align-middle ${fitToViewport ? 'p-1' : 'p-2'} ${hideColumnLetters && rowIndex === 0 ? 'sticky top-0 z-30' : ''}`}>{rowActions(rowIndex, row.id)}</td> : null}
             </tr>
           ); })}
           </tbody>

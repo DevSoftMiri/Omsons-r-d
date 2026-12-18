@@ -1,10 +1,11 @@
+import { createPortal } from 'react-dom';
 import type { BenchmarkingTableData } from './types';
 
 export function DeleteTableDialog({ table, onCancel, onConfirm }: { table: BenchmarkingTableData | null; onCancel: () => void; onConfirm: () => void }) {
   if (!table) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
+  return createPortal(
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-slate-950/40 p-4">
       <section className="w-full max-w-md rounded-lg bg-white p-5 shadow-soft">
         <h2 className="text-xl font-bold">Delete "{table.name}"?</h2>
         <p className="mt-3 text-sm text-slate-600">This will permanently remove this benchmarking table and its data.</p>
@@ -13,6 +14,7 @@ export function DeleteTableDialog({ table, onCancel, onConfirm }: { table: Bench
           <button className="primary-button bg-rose-600 hover:bg-rose-700" onClick={onConfirm}>Delete Table</button>
         </div>
       </section>
-    </div>
+    </div>,
+    document.body
   );
 }

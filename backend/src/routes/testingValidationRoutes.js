@@ -4,7 +4,7 @@ import { completeTestingValidation, getTestingValidation, saveTestingValidation 
 
 const router = Router();
 router.get('/:id/testing-validation', protect, authorize('Admin', 'Staff', 'Auditor'), getTestingValidation);
-router.put('/:id/testing-validation', protect, authorize('Auditor'), saveTestingValidation);
+router.put('/:id/testing-validation', protect, authorize('Auditor', 'Admin'), saveTestingValidation);
 router.post('/:id/testing-validation/complete', protect, authorize('Auditor'), completeTestingValidation);
 
 export default router;

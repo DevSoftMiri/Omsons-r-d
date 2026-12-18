@@ -59,12 +59,12 @@ export function ProductSpecifications() {
   );
   const canComplete = hasSpecifications && saveState === 'Saved';
 
-  function updateRow(id: string, key: 'parameter' | 'specification', value: string) {
+  function updateRow(id: string, key: 'parameter' | 'specification' | 'tolerance', value: string) {
     setRows((current) => current.map((row) => row.id === id ? { ...row, [key]: value } : row));
   }
 
   function addRow() {
-    setRows((current) => [...current, { id: `spec-${crypto.randomUUID()}`, parameter: '', specification: '' }]);
+    setRows((current) => [...current, { id: `spec-${crypto.randomUUID()}`, parameter: '', specification: '', tolerance: '' }]);
   }
 
   function deleteRow(id: string) {
@@ -109,20 +109,21 @@ export function ProductSpecifications() {
             <h2 className="text-lg font-bold">Technical Specifications</h2>
             <p className="mt-1 text-sm text-slate-500">Manual entries here feed the Testing & Validation required parameters.</p>
           </div>
-          <div className="flex flex-wrap gap-2"><ExcelTableActions table={dataTable('Technical Specifications', ['Parameter', 'Specification'], rows.map(row => [row.parameter, row.specification]))} onImport={table => {
-            const records = tableRecords(table, ['Parameter', 'Specification']);
+          <div className="flex flex-wrap gap-2"><ExcelTableActions table={dataTable('Technical Specifications', ['Parameter', 'Specification', 'Tolerance'], rows.map(row => [row.parameter, row.specification, row.tolerance]))} onImport={table => {
+            const records = tableRecords(table, ['Parameter', 'Specification', 'Tolerance']);
             if (!records.length) throw new Error('This worksheet has no specification rows.');
-            setRows(records.map(record => ({ id: `spec-${crypto.randomUUID()}`, parameter: record.parameter, specification: record.specification })));
+            setRows(records.map(record => ({ id: `spec-${crypto.randomUUID()}`, parameter: String(record.parameter || ''), specification: String(record.specification || ''), tolerance: String(record.tolerance || '') })));
           }} />
           <button className="secondary-button h-10" onClick={addRow}><Plus size={16} />Add Row</button></div>
         </div>
 
         <div className="w-full overflow-x-auto rounded-lg border border-slate-200">
-          <table className="min-w-[760px] w-full border-collapse text-sm">
+          <table className="min-w-[900px] w-full border-collapse text-sm">
             <thead>
               <tr className="bg-slate-100 text-left text-xs font-bold uppercase text-slate-500">
-                <th className="w-[38%] border border-slate-200 px-3 py-2">Parameter</th>
+                <th className="w-[35%] border border-slate-200 px-3 py-2">Parameter</th>
                 <th className="border border-slate-200 px-3 py-2">Specification</th>
+                <th className="w-[25%] border border-slate-200 px-3 py-2">Tolerance</th>
                 <th className="w-14 border border-slate-200 px-2 py-2 text-center"> </th>
               </tr>
             </thead>
@@ -170,7 +171,7 @@ function SpecificationRow({
   row: ProductSpecificationRow;
   canDelete: boolean;
   onDelete: () => void;
-  onUpdate: (key: 'parameter' | 'specification', value: string) => void;
+  onUpdate: (key: 'parameter' | 'specification' | 'tolerance', value: string) => void;
 }) {
   return (
     <tr>
@@ -188,6 +189,14 @@ function SpecificationRow({
           rows={1}
           value={row.specification}
           onChange={(event) => onUpdate('specification', event.target.value)}
+        />
+      </td>
+      <td className="border border-slate-200 p-0">
+        <textarea
+          className="block min-h-10 w-full resize-none bg-transparent px-3 py-2 outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
+          rows={1}
+          value={row.tolerance}
+          onChange={(event) => onUpdate('tolerance', event.target.value)}
         />
       </td>
       <td className="border border-slate-200 p-0 text-center">
