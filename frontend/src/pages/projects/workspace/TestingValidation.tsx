@@ -25,12 +25,20 @@ import { upsertProject } from '../../../store';
 import type { Project } from '../../../types';
 
 
-function makeDefaultTables(specifications: ProductSpecificationRow[]) {
+// The Validation table must mirror Product Specifications exactly: only
+// parameters that are actually present there may appear as test rows.
+// Untouched default placeholder rows (no specification, no tolerance) are
+// excluded so empty template fields never leak into Testing & Validation.
+function relevantSpecifications(specifications: ProductSpecificationRow[]) {
   const defaultRowIds = new Set(defaultProductSpecificationRows.map((row) => row.id));
-  const specs = specifications.filter((row) =>
+  return specifications.filter((row) =>
     row.parameter.trim()
     && (row.specification.trim() || row.tolerance.trim() || !defaultRowIds.has(row.id))
   );
+}
+
+function makeDefaultTables(specifications: ProductSpecificationRow[]) {
+  const specs = relevantSpecifications(specifications);
   if (specs.length === 0) return [];
 
   return [
@@ -469,7 +477,9 @@ function normalizeValidationTable(table: BenchmarkingTableData) {
 }
 
 function hydrateValidationTables(tables: BenchmarkingTableData[], specifications: ProductSpecificationRow[]) {
-  if (!specifications.length) return tables;
+  // Without a usable specification set (not loaded yet, or none saved) the
+  // tables are left untouched rather than emptied.
+  if (!relevantSpecifications(specifications).length) return tables;
   if (!tables.some(isValidationTable)) {
     const defaultTables = makeDefaultTables(specifications);
     if (!defaultTables.length) return tables;
@@ -489,7 +499,7 @@ function hydrateValidationTables(tables: BenchmarkingTableData[], specifications
     const unassignedRows = [...populatedRows];
     const orderedRows: BenchmarkingTableData['rows'] = [];
 
-    specifications.filter((specification) => specification.parameter.trim()).forEach((specification) => {
+    relevantSpecifications(specifications).forEach((specification) => {
       const parameter = normalizeParameter(specification.parameter);
       const exactIndex = unassignedRows.findIndex((row) =>
         normalizeParameter(row.cells[testNameId] || '') === parameter
@@ -523,9 +533,12 @@ function hydrateValidationTables(tables: BenchmarkingTableData[], specifications
       orderedRows.push({ id: makeId('row'), cells });
     });
 
+    // Rows left in `unassignedRows` no longer exist in Product Specifications
+    // (renamed or deleted parameters saved in an earlier workbook). They are
+    // dropped so the Validation table never shows extra fields.
     return {
       ...table,
-      rows: [table.rows[0], ...orderedRows, ...unassignedRows]
+      rows: [table.rows[0], ...orderedRows]
     };
   });
 }
