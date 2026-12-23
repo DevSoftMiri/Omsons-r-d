@@ -5,7 +5,6 @@ import {
   Check,
   ChevronRight,
   Download,
-  Edit2,
   Eye,
   FileSpreadsheet,
   FileText,
@@ -40,7 +39,7 @@ type FinalDocument = {
   url: string;
 };
 type FinalStageData = {
-  summary: string;
+  checklist: boolean[];
   issues: string;
   decision: Decision;
   documents: FinalDocument[];
@@ -51,7 +50,15 @@ type FinalStageData = {
   lastSaved: string;
 };
 
-const defaultSummary = '';
+const FINAL_CHECKLIST = [
+  'Product specifications verified.',
+  'Electrical, mechanical design and prototype verified.',
+  'Electrical safety and PAT testing passed.',
+  'BOM, drawings and documentation finalized.',
+  'Production materials and configuration approved.',
+  'No critical issues pending; ready for production.',
+];
+const defaultChecklist = FINAL_CHECKLIST.map(() => false);
 const defaultIssues = '';
 const seedDocuments: FinalDocument[] = [];
 
@@ -61,7 +68,7 @@ export function FinalStage() {
   const { completeStage } = useStageCompletion(project);
   const { showToast } = useToast();
   const loaded = useRef(false);
-  const [summary, setSummary] = useState(defaultSummary);
+  const [checklist, setChecklist] = useState<boolean[]>(defaultChecklist);
   const [issues, setIssues] = useState(defaultIssues);
   const [decision, setDecision] = useState<Decision>('on-hold');
   const [documents, setDocuments] = useState<FinalDocument[]>(seedDocuments);
@@ -78,7 +85,7 @@ export function FinalStage() {
   );
 
   useDebouncedAutosave({
-    value: { summary, issues, decision, documents, approved, approvedBy, approvedAt, comments },
+    value: { checklist, issues, decision, documents, approved, approvedBy, approvedAt, comments },
     enabled: loaded.current,
     save: (value) => updateProjectModule(project.productCode, 'final-stage', { ...value, lastSaved: new Date().toISOString() }),
     onSaving: () => setSaveState('Saving...'),
@@ -91,7 +98,9 @@ export function FinalStage() {
     void fetchProjectModule<FinalStageData>(project.productCode, 'final-stage').then(({ data }) => {
       if (!active) return;
       if (data) {
-        setSummary(data.summary || '');
+        setChecklist(
+          FINAL_CHECKLIST.map((_, index) => Boolean(data.checklist?.[index])),
+        );
         setIssues(data.issues || '');
         setDecision(data.decision || 'on-hold');
         setDocuments(data.documents || []);
@@ -112,9 +121,10 @@ export function FinalStage() {
   const blockers = requiredStages.filter(
     (stage) => stage.status !== 'Completed',
   );
+  const checklistComplete = checklist.length === FINAL_CHECKLIST.length && checklist.every(Boolean);
   const canApprove =
     blockers.length === 0 &&
-    summary.trim() &&
+    checklistComplete &&
     decision &&
     saveState === 'Saved' &&
     !approved;
@@ -172,8 +182,7 @@ export function FinalStage() {
   function openApprovalDrawer() {
     const missing = [
       blockers.length ? `Completed stages (${blockers.map((stage) => stage.name).join(', ')})` : '',
-      !summary.trim() ? 'Overall Summary' : '',
-      !decision ? 'Final Decision' : '',
+      !checklistComplete ? 'Final Evaluation checklist (all items)' : '',
       saveState !== 'Saved' ? 'Saved changes' : ''
     ].filter(Boolean);
     if (showMissingFieldsToast(showToast, missing)) return;
@@ -254,24 +263,43 @@ export function FinalStage() {
               <FileText className="text-primary" size={20} />
               <h3 className="font-bold">Final Evaluation</h3>
             </div>
-            <button className="secondary-button h-9 gap-2">
-              <Edit2 size={15} />
-              Edit
-            </button>
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-bold ${checklistComplete ? 'bg-emerald-100 text-emerald-700' : 'bg-orange-100 text-orange-700'}`}
+            >
+              {checklist.filter(Boolean).length}/{FINAL_CHECKLIST.length} verified
+            </span>
           </div>
-          <Field label="Overall Summary">
-            <textarea
-              className="field min-h-24 resize-none"
-              value={summary}
-              onChange={(event) => setSummary(event.target.value)}
-            />
-          </Field>
+          <p className="mb-2 text-sm font-bold text-slate-600">
+            Verification Checklist
+          </p>
+          <div className="grid gap-2">
+            {FINAL_CHECKLIST.map((label, index) => (
+              <label
+                key={label}
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition ${checklist[index] ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  checked={Boolean(checklist[index])}
+                  onChange={() =>
+                    setChecklist((current) =>
+                      FINAL_CHECKLIST.map((_, position) =>
+                        position === index
+                          ? !current[position]
+                          : Boolean(current[position]),
+                      ),
+                    )
+                  }
+                />
+                <span className="text-sm font-semibold text-slate-700">
+                  {index + 1}. {label}
+                </span>
+              </label>
+            ))}
+          </div>
           <div className="mt-3">
             <RemainingIssues value={issues} onChange={setIssues} />
-          </div>
-          <div className="mt-3">
-            <p className="mb-2 font-bold">Final Decision</p>
-            <DecisionCards value={decision} onChange={setDecision} />
           </div>
         </div>
       </section>
@@ -376,7 +404,9 @@ export function FinalStage() {
                   ? ''
                   : blockers.length
                     ? `${blockers.length} development stage${blockers.length > 1 ? 's are' : ' is'} still pending.`
-                    : 'Complete final evaluation before approval.'}
+                    : !checklistComplete
+                      ? `Tick all ${FINAL_CHECKLIST.length} verification points before approval.`
+                      : 'Complete final evaluation before approval.'}
               </p>
               <button
                 className={`primary-button h-10 min-w-56 justify-center ${!canApprove ? 'cursor-not-allowed bg-slate-300 hover:bg-slate-300' : ''}`}
@@ -419,59 +449,6 @@ export function FinalStage() {
           }}
         />
       ) : null}
-    </div>
-  );
-}
-
-function DecisionCards({
-  value,
-  onChange,
-}: {
-  value: Decision;
-  onChange: (decision: Decision) => void;
-}) {
-  const options: {
-    id: Decision;
-    title: string;
-    desc: string;
-    className: string;
-  }[] = [
-    {
-      id: 'approve',
-      title: 'Approve for Production',
-      desc: 'Product is ready for production.',
-      className: 'bg-emerald-50 border-emerald-100',
-    },
-    {
-      id: 'further-development',
-      title: 'Require Further Development',
-      desc: 'Additional work is needed before production.',
-      className: 'bg-orange-50 border-orange-100',
-    },
-    {
-      id: 'on-hold',
-      title: 'Put On Hold',
-      desc: 'Temporarily hold this project.',
-      className: 'bg-rose-50 border-rose-100',
-    },
-  ];
-  return (
-    <div className="grid gap-2">
-      {options.map((option) => (
-        <button
-          key={option.id}
-          className={`flex items-start gap-3 rounded-lg border p-3 text-left ${option.className}`}
-          onClick={() => onChange(option.id)}
-        >
-          <span
-            className={`mt-1 h-4 w-4 rounded-full border ${value === option.id ? 'border-primary bg-primary' : 'border-slate-300'}`}
-          />
-          <span>
-            <span className="block font-bold">{option.title}</span>
-            <span className="text-xs text-slate-500">{option.desc}</span>
-          </span>
-        </button>
-      ))}
     </div>
   );
 }
