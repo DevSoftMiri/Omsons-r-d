@@ -14,7 +14,8 @@ import {
   createBenchmarkingTable,
   deleteBenchmarkingTable,
   fetchBenchmarking,
-  updateBenchmarkingTable
+  updateBenchmarkingTable,
+  watchBenchmarking
 } from '../../../services/benchmarkingService';
 import type { WorkBook } from 'xlsx';
 import { readSpreadsheet, importWorksheet } from '../../../components/benchmarking/spreadsheetImport';
@@ -47,18 +48,71 @@ export function Benchmarking() {
   const saveTimer = useRef<ReturnType<typeof window.setTimeout> | null>(null);
   const pendingSave = useRef<{ snapshot: BenchmarkingWorkbook; version: number } | null>(null);
   const dirtyTableVersions = useRef(new Map<string, number>());
+  const persistedTables = useRef(new Map<string, BenchmarkingTableData>());
   const saveVersion = useRef(0);
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     fetchBenchmarking(project.productCode)
       .then((data) => {
         if (!active) return;
         const loaded = normalizeWorkbook(data);
         workbookRef.current = loaded;
+        persistedTables.current = new Map(loaded.tables.map((table) => [table._id, table]));
         setWorkbook(loaded);
         setSaveStatus('saved');
         setLastSaved(data.updatedAt || new Date().toISOString());
+
+        if (localStorage.getItem('token')) {
+          const consumeEvents = async () => {
+            while (active && !controller.signal.aborted) {
+              try {
+                await watchBenchmarking(project.productCode, controller.signal, (event) => {
+                  if (!active) return;
+                  const incoming = normalizeWorkbook(event);
+                  const current = workbookRef.current;
+                  const mergedTables = [...current.tables];
+                  for (const remoteTable of incoming.tables) {
+                    if (dirtyTableVersions.current.has(remoteTable._id)) continue;
+                    persistedTables.current.set(remoteTable._id, remoteTable);
+                    const index = mergedTables.findIndex((table) => table._id === remoteTable._id);
+                    if (index < 0) mergedTables.push(remoteTable);
+                    else mergedTables[index] = remoteTable;
+                  }
+                  for (let index = mergedTables.length - 1; index >= 0; index -= 1) {
+                    const table = mergedTables[index];
+                    if (!incoming.tables.some((remote) => remote._id === table._id) && !dirtyTableVersions.current.has(table._id)) {
+                      persistedTables.current.delete(table._id);
+                      mergedTables.splice(index, 1);
+                    }
+                  }
+                  const next = { ...incoming, tables: mergedTables };
+                  workbookRef.current = next;
+                  setWorkbook(next);
+                  setLastSaved(incoming.updatedAt || new Date().toISOString());
+                });
+              } catch (error) {
+                if (!active || controller.signal.aborted) return;
+                setMessage(error instanceof Error ? `Live sync disconnected: ${error.message}` : 'Live sync disconnected.');
+              }
+              if (!active || controller.signal.aborted) return;
+              await new Promise<void>((resolve) => {
+                const finish = () => {
+                  controller.signal.removeEventListener('abort', abort);
+                  resolve();
+                };
+                const timer = window.setTimeout(finish, 1500);
+                const abort = () => {
+                  window.clearTimeout(timer);
+                  finish();
+                };
+                controller.signal.addEventListener('abort', abort, { once: true });
+              });
+            }
+          };
+          void consumeEvents();
+        }
       })
       .catch((error) => {
         if (!active) return;
@@ -70,6 +124,7 @@ export function Benchmarking() {
 
     return () => {
       active = false;
+      controller.abort();
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
     };
   }, [project.productCode]);
@@ -100,7 +155,27 @@ export function Benchmarking() {
     const operation = (async () => {
       try {
         for (const tableToSave of tablesToSave) {
-          await updateBenchmarkingTable(project.productCode, tableToSave);
+          const result = normalizeWorkbook(await updateBenchmarkingTable(
+            project.productCode,
+            tableToSave,
+            persistedTables.current.get(tableToSave._id)
+          ));
+          for (const savedTable of result.tables) {
+            if (savedTable._id === tableToSave._id || !dirtyTableVersions.current.has(savedTable._id)) {
+              persistedTables.current.set(savedTable._id, savedTable);
+            }
+          }
+          const savedTable = result.tables.find((candidate) => candidate._id === tableToSave._id);
+          const sentVersion = dirtyIds.find(([id]) => id === tableToSave._id)?.[1];
+          if (savedTable && dirtyTableVersions.current.get(tableToSave._id) === sentVersion) {
+            const current = workbookRef.current;
+            const next = {
+              ...current,
+              tables: current.tables.map((candidate) => candidate._id === savedTable._id ? savedTable : candidate)
+            };
+            workbookRef.current = next;
+            setWorkbook(next);
+          }
         }
         for (const [id, version] of dirtyIds) {
           if (dirtyTableVersions.current.get(id) === version) dirtyTableVersions.current.delete(id);
@@ -144,6 +219,7 @@ export function Benchmarking() {
     try {
       const created = normalizeWorkbook(await createBenchmarkingTable(project.productCode, values));
       workbookRef.current = created;
+      persistedTables.current = new Map(created.tables.map((table) => [table._id, table]));
       setWorkbook(created);
       setShowAddModal(false);
       setSaveStatus('saved');
@@ -161,6 +237,7 @@ export function Benchmarking() {
       await deleteBenchmarkingTable(project.productCode, deleteTarget._id);
       const next = { ...workbookRef.current, tables: workbookRef.current.tables.filter((table) => table._id !== deleteTarget._id) };
       workbookRef.current = next;
+      persistedTables.current.delete(deleteTarget._id);
       setWorkbook(next);
       setDeleteTarget(null);
       setLastSaved(new Date().toISOString());
@@ -174,9 +251,14 @@ export function Benchmarking() {
   async function saveImportedSheet(source: WorkBook, name: string, table: BenchmarkingTableData) {
     try {
       const imported = importWorksheet(source, name, table);
-      const result = await updateBenchmarkingTable(project.productCode, imported);
+      const result = await updateBenchmarkingTable(
+        project.productCode,
+        imported,
+        persistedTables.current.get(imported._id)
+      );
       const updated = normalizeWorkbook(result);
       workbookRef.current = updated;
+      persistedTables.current = new Map(updated.tables.map((table) => [table._id, table]));
       setWorkbook(updated);
       setSelectedCell(null);
       setSaveStatus('saved');

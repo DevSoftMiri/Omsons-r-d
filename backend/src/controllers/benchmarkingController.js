@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 import asyncHandler from 'express-async-handler';
 import { Benchmarking } from '../models/Benchmarking.js';
 import { Project } from '../models/Project.js';
+import { publishBenchmarking, subscribeToBenchmarking } from '../utils/benchmarkingEvents.js';
+import { mergeBenchmarkingTable } from '../utils/benchmarkingMerge.js';
 
 function makeId(prefix) {
   return `${prefix}_${new mongoose.Types.ObjectId().toString()}`;
@@ -95,6 +97,52 @@ export const getBenchmarking = asyncHandler(async (req, res) => {
   res.json(await getOrCreateBenchmarking(project._id));
 });
 
+export const streamBenchmarking = asyncHandler(async (req, res) => {
+  const project = await findProject(req.params.id);
+  const pendingUpdates = [];
+  let ready = false;
+  const sendWorkbook = (workbook) => {
+    if (res.destroyed || res.writableEnded) return;
+    res.write(`event: workbook\ndata: ${JSON.stringify(workbook)}\n\n`);
+  };
+  const unsubscribe = subscribeToBenchmarking(project._id, (workbook) => {
+    if (ready) sendWorkbook(workbook);
+    else pendingUpdates.push(workbook);
+  });
+  let heartbeat;
+  let closed = false;
+  const cleanup = () => {
+    closed = true;
+    if (heartbeat) clearInterval(heartbeat);
+    unsubscribe();
+  };
+  res.on('close', cleanup);
+
+  let workbook;
+  try {
+    workbook = await getOrCreateBenchmarking(project._id);
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+  if (closed) return;
+
+  res.set({
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'Content-Type': 'text/event-stream',
+    'X-Accel-Buffering': 'no'
+  });
+  res.flushHeaders();
+  res.write(': connected\n\n');
+  sendWorkbook(workbook);
+  ready = true;
+  pendingUpdates.forEach(sendWorkbook);
+  heartbeat = setInterval(() => {
+    if (!res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n');
+  }, 25000);
+});
+
 export const createBenchmarkingTable = asyncHandler(async (req, res) => {
   const project = await findProject(req.params.id);
   const benchmarking = await getOrCreateBenchmarking(project._id);
@@ -114,38 +162,63 @@ export const createBenchmarkingTable = asyncHandler(async (req, res) => {
   });
 
   await benchmarking.save();
+  publishBenchmarking(project._id, benchmarking);
   res.status(201).json(benchmarking);
 });
 
 export const updateBenchmarkingTable = asyncHandler(async (req, res) => {
   const project = await findProject(req.params.id);
-  const benchmarking = await getOrCreateBenchmarking(project._id);
-  let table = benchmarking.tables.id(req.params.tableId);
+  const hasBaseTable = req.body.baseTable && typeof req.body.baseTable === 'object';
 
-  if (!table) {
-    // Reconcile tables created by an older/local client into the shared
-    // workbook instead of losing the user's first edit because its client id
-    // does not match the MongoDB subdocument id.
-    if (!Array.isArray(req.body.columns) || !Array.isArray(req.body.rows)) {
-      res.status(404);
-      throw new Error('Benchmarking table not found');
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const benchmarking = await getOrCreateBenchmarking(project._id);
+    let table = benchmarking.tables.id(req.params.tableId);
+
+    if (!table) {
+      if (!Array.isArray(req.body.columns) || !Array.isArray(req.body.rows)) {
+        res.status(404);
+        throw new Error('Benchmarking table not found');
+      }
+      benchmarking.tables.push({
+        name: req.body.name || `Table ${benchmarking.tables.length + 1}`,
+        columns: req.body.columns,
+        rows: req.body.rows
+      });
+      table = benchmarking.tables[benchmarking.tables.length - 1];
     }
-    benchmarking.tables.push({
-      name: req.body.name || `Table ${benchmarking.tables.length + 1}`,
-      columns: req.body.columns,
-      rows: req.body.rows
-    });
-    table = benchmarking.tables[benchmarking.tables.length - 1];
-  }
 
-  if (req.body.name !== undefined) table.name = req.body.name;
-  if (req.body.columns !== undefined) table.columns = req.body.columns;
-  if (req.body.rows !== undefined) table.rows = req.body.rows;
-  table.updatedAt = new Date();
-  benchmarking.reviewStatus = 'draft';
-  benchmarking.completedAt = undefined;
-  await benchmarking.save();
-  res.json(benchmarking);
+    if (hasBaseTable && table.isNew === false) {
+      const merged = mergeBenchmarkingTable(table.toObject(), req.body.baseTable, {
+        name: req.body.name,
+        columns: req.body.columns,
+        rows: req.body.rows
+      });
+      table.name = merged.name;
+      table.columns = merged.columns;
+      table.rows = merged.rows;
+    } else {
+      if (req.body.name !== undefined) table.name = req.body.name;
+      if (req.body.columns !== undefined) table.columns = req.body.columns;
+      if (req.body.rows !== undefined) table.rows = req.body.rows;
+    }
+
+    table.updatedAt = new Date();
+    benchmarking.reviewStatus = 'draft';
+    benchmarking.completedAt = undefined;
+    try {
+      await benchmarking.save();
+      publishBenchmarking(project._id, benchmarking);
+      res.json(benchmarking);
+      return;
+    } catch (error) {
+      if (error.name !== 'VersionError') throw error;
+      if (attempt === 3) {
+        const conflictError = new Error('Another editor is saving this table. Copy your unsaved changes, reload the sheet, and reapply them.');
+        conflictError.statusCode = 409;
+        throw conflictError;
+      }
+    }
+  }
 });
 
 export const deleteBenchmarkingTable = asyncHandler(async (req, res) => {
@@ -160,6 +233,7 @@ export const deleteBenchmarkingTable = asyncHandler(async (req, res) => {
 
   table.deleteOne();
   await benchmarking.save();
+  publishBenchmarking(project._id, benchmarking);
   res.status(204).end();
 });
 
@@ -185,6 +259,7 @@ export const importBenchmarkingTable = asyncHandler(async (req, res) => {
     }, {})
   }));
   await benchmarking.save();
+  publishBenchmarking(project._id, benchmarking);
   res.json(benchmarking);
 });
 
@@ -236,5 +311,6 @@ export const completeBenchmarking = asyncHandler(async (req, res) => {
 
   await benchmarking.save();
   await project.save();
+  publishBenchmarking(project._id, benchmarking);
   res.json({ benchmarking, project });
 });

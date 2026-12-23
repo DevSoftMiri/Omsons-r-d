@@ -189,7 +189,7 @@ export async function createBenchmarkingTable(projectId: string, payload: { name
   return parseResponse<BenchmarkingWorkbook>(response);
 }
 
-export async function updateBenchmarkingTable(projectId: string, table: BenchmarkingTableData) {
+export async function updateBenchmarkingTable(projectId: string, table: BenchmarkingTableData, baseTable?: BenchmarkingTableData) {
   if (!hasBackendAuth()) {
     const workbook = readLocalWorkbook(projectId);
     return writeLocalWorkbook(projectId, {
@@ -208,10 +208,52 @@ export async function updateBenchmarkingTable(projectId: string, table: Benchmar
     body: JSON.stringify({
       name: table.name,
       columns: table.columns,
-      rows: table.rows
+      rows: table.rows,
+      ...(baseTable ? { baseTable } : {})
     })
   });
   return parseResponse<BenchmarkingWorkbook>(response);
+}
+
+export async function watchBenchmarking(
+  projectId: string,
+  signal: AbortSignal,
+  onWorkbook: (workbook: BenchmarkingWorkbook) => void
+) {
+  if (!hasBackendAuth()) return;
+
+  const response = await fetch(`${API_BASE}/projects/${projectId}/benchmarking/events`, {
+    headers: authHeaders(),
+    signal
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ message: 'Unable to connect to live updates' }));
+    throw new Error(error.message || 'Unable to connect to live updates');
+  }
+  if (!response.body) throw new Error('Live updates are not supported by this browser.');
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        const message = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const event = message.match(/^event:\s*(.+)$/m)?.[1];
+        const data = message.match(/^data:\s*(.+)$/m)?.[1];
+        if (event === 'workbook' && data) onWorkbook(JSON.parse(data) as BenchmarkingWorkbook);
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function deleteBenchmarkingTable(projectId: string, tableId: string) {

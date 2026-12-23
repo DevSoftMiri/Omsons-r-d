@@ -97,6 +97,13 @@ export function SpreadsheetGrid({
     onChangeTable({ ...table, rows: table.rows.map(row => row.id === rowId ? { ...row, height } : row) });
   }
 
+  // The first row holds the real column headings, so it stays frozen just below the
+  // A/B/C letter row (or at the very top when the letter row is hidden).
+  function frozenRow(rowIndex: number) {
+    if (rowIndex !== 0) return '';
+    return hideColumnLetters ? 'sticky top-0 z-[1]' : 'sticky top-9 z-[1]';
+  }
+
   function canEdit(row: number, column: number) {
     return isCellEditable?.(row, table.columns[column].id) ?? true;
   }
@@ -362,13 +369,13 @@ export function SpreadsheetGrid({
           ))}
           {rowActions ? <col style={fitToViewport ? { width: fitActionWidth() } : { width: 180, minWidth: 180, maxWidth: 180 }} /> : null}
         </colgroup>
-        {!hideColumnLetters && <thead className="sticky top-0 z-20 bg-white">
+        {!hideColumnLetters && <thead className="bg-white">
           <tr>
-            <th className="h-9 w-12 border border-[#B3C9CA] bg-white px-1.5 py-2.5 text-center font-extrabold text-black" />
+            <th className="sticky top-0 z-[2] h-9 w-12 border border-[#B3C9CA] bg-white px-1.5 py-2.5 text-center font-extrabold text-black" />
             {table.columns.map((column, index) => (
               <th
                 key={column.id}
-                className="relative h-9 overflow-hidden border border-[#B3C9CA] bg-white px-2 py-2.5 text-center font-extrabold leading-tight text-black"
+                className="sticky top-0 z-[2] h-9 overflow-hidden border border-[#B3C9CA] bg-white px-2 py-2.5 text-center font-extrabold leading-tight text-black"
               >
                 <div className="flex items-center justify-center gap-2">
                   <button
@@ -408,7 +415,7 @@ export function SpreadsheetGrid({
                 />
               </th>
             ))}
-            {rowActions ? <th className="h-9 border border-[#B3C9CA] bg-white px-2 py-2.5 text-center font-extrabold text-black">Test Report</th> : null}
+            {rowActions ? <th className="sticky top-0 z-[2] h-9 border border-[#B3C9CA] bg-white px-2 py-2.5 text-center font-extrabold text-black">Test Report</th> : null}
           </tr>
         </thead>}
         <tbody>
@@ -416,7 +423,7 @@ export function SpreadsheetGrid({
             const rowIndex = currentPage * rowsPerPage + visibleIndex;
             return (
             <tr key={row.id}>
-              <th className={`relative h-9 w-12 select-none border border-[#B3C9CA] px-1.5 text-center text-xs font-extrabold text-black ${hideColumnLetters && rowIndex === 0 ? 'sticky top-0 z-30 bg-white' : ''}`}>
+              <th className={`relative h-9 w-12 select-none border border-[#B3C9CA] bg-white px-1.5 text-center text-xs font-extrabold text-black ${frozenRow(rowIndex)}`}>
                 <div className="flex items-center justify-center gap-1">
                   <button
                     type="button"
@@ -493,7 +500,7 @@ export function SpreadsheetGrid({
                 return (
                   <td
                     key={column.id}
-                    className={`overflow-hidden border border-[#B3C9CA] p-0 align-top ${inRange ? 'bg-sky-100' : colorClass} ${hideColumnLetters && rowIndex === 0 ? 'sticky top-0 z-30 bg-white' : ''}`}
+                    className={`overflow-hidden border border-[#B3C9CA] p-0 align-top ${inRange ? 'bg-sky-100' : colorClass} ${frozenRow(rowIndex)}`}
                   >
                     <div className="relative min-h-9 overflow-hidden" style={rowHeight(row) !== undefined ? { height: rowHeight(row) } : undefined}>
                       {/* The mirror sizes the cell through normal CSS layout, without measuring or observing the grid. */}
@@ -572,7 +579,7 @@ export function SpreadsheetGrid({
                   </td>
                 );
               })}
-              {rowActions ? <td className={`border border-[#B3C9CA] bg-white align-middle ${fitToViewport ? 'p-1' : 'p-2'} ${hideColumnLetters && rowIndex === 0 ? 'sticky top-0 z-30' : ''}`}>{rowActions(rowIndex, row.id)}</td> : null}
+              {rowActions ? <td className={`border border-[#B3C9CA] bg-white align-middle ${fitToViewport ? 'p-1' : 'p-2'} ${frozenRow(rowIndex)}`}>{rowActions(rowIndex, row.id)}</td> : null}
             </tr>
           ); })}
           </tbody>

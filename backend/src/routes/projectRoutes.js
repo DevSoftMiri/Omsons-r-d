@@ -6,6 +6,7 @@ import {
   exportBenchmarkingTable,
   getBenchmarking,
   importBenchmarkingTable,
+  streamBenchmarking,
   updateBenchmarkingTable
 } from '../controllers/benchmarkingController.js';
 import { completeAttachmentUpload, createAttachmentUpload, deleteAttachment, listAttachments, uploadAttachment } from '../controllers/attachmentController.js';
@@ -31,6 +32,7 @@ const router = Router();
 router.route('/').get(protect, listProjects).post(protect, authorize('Admin', 'Staff'), createProject);
 router.get('/creation-options', protect, authorize('Admin', 'Staff'), projectCreationOptions);
 router.patch('/:id', protect, authorize('Admin', 'Staff'), requireProjectEditor, updateProject);
+router.get('/:id/benchmarking/events', protect, streamBenchmarking);
 router.get('/:id/benchmarking', protect, getBenchmarking);
 router.get('/:id/bom-workspace', protect, getBomWorkspace);
 router.put('/:id/bom-workspace', protect, updateBomWorkspace);
