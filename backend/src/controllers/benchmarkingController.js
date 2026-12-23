@@ -4,6 +4,7 @@ import { Benchmarking } from '../models/Benchmarking.js';
 import { Project } from '../models/Project.js';
 import { publishBenchmarking, subscribeToBenchmarking } from '../utils/benchmarkingEvents.js';
 import { mergeBenchmarkingTable } from '../utils/benchmarkingMerge.js';
+import { withConcurrentWriteRetry } from '../utils/concurrentWrite.js';
 
 function makeId(prefix) {
   return `${prefix}_${new mongoose.Types.ObjectId().toString()}`;
@@ -44,18 +45,20 @@ async function findProject(identifier) {
 }
 
 async function getOrCreateBenchmarking(projectId) {
-  const benchmarking = await Benchmarking.findOneAndUpdate(
-    { project: projectId },
-    { $setOnInsert: { project: projectId, tables: [makeBlankTable()], reviewStatus: 'draft' } },
-    { new: true, upsert: true, setDefaultsOnInsert: true }
-  );
+  return withConcurrentWriteRetry(async () => {
+    const benchmarking = await Benchmarking.findOneAndUpdate(
+      { project: projectId },
+      { $setOnInsert: { project: projectId, tables: [makeBlankTable()], reviewStatus: 'draft' } },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
 
-  if (!benchmarking.tables.length) {
-    benchmarking.tables.push(makeBlankTable());
-    await benchmarking.save();
-  }
+    if (!benchmarking.tables.length) {
+      benchmarking.tables.push(makeBlankTable());
+      await benchmarking.save();
+    }
 
-  return benchmarking;
+    return benchmarking;
+  }, 'Another editor is setting up this benchmarking sheet. Reload the page and try again.');
 }
 
 function hasMeaningfulData(benchmarking) {
@@ -145,7 +148,6 @@ export const streamBenchmarking = asyncHandler(async (req, res) => {
 
 export const createBenchmarkingTable = asyncHandler(async (req, res) => {
   const project = await findProject(req.params.id);
-  const benchmarking = await getOrCreateBenchmarking(project._id);
   const columnCount = Math.max(1, Math.min(Number(req.body.initialColumns) || 5, 50));
   const rowCount = Math.max(1, Math.min(Number(req.body.initialRows) || 5, 200));
   const imported = req.body.importedTable;
@@ -155,22 +157,27 @@ export const createBenchmarkingTable = asyncHandler(async (req, res) => {
   }
   const columns = makeColumns(columnCount);
 
-  benchmarking.tables.push({
-    name: req.body.name || `Table ${benchmarking.tables.length + 1}`,
-    columns: req.body.importedTable?.columns || columns,
-    rows: req.body.importedTable?.rows || makeRows(rowCount, columns)
-  });
+  const saved = await withConcurrentWriteRetry(async () => {
+    // Re-read on every attempt so the new table is appended to the latest version.
+    const benchmarking = await getOrCreateBenchmarking(project._id);
+    benchmarking.tables.push({
+      name: req.body.name || `Table ${benchmarking.tables.length + 1}`,
+      columns: req.body.importedTable?.columns || columns,
+      rows: req.body.importedTable?.rows || makeRows(rowCount, columns)
+    });
+    await benchmarking.save();
+    return benchmarking;
+  }, 'Another editor is saving this benchmarking sheet. Reload the page and add the table again.');
 
-  await benchmarking.save();
-  publishBenchmarking(project._id, benchmarking);
-  res.status(201).json(benchmarking);
+  publishBenchmarking(project._id, saved);
+  res.status(201).json(saved);
 });
 
 export const updateBenchmarkingTable = asyncHandler(async (req, res) => {
   const project = await findProject(req.params.id);
   const hasBaseTable = req.body.baseTable && typeof req.body.baseTable === 'object';
 
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  const saved = await withConcurrentWriteRetry(async () => {
     const benchmarking = await getOrCreateBenchmarking(project._id);
     let table = benchmarking.tables.id(req.params.tableId);
 
@@ -205,62 +212,64 @@ export const updateBenchmarkingTable = asyncHandler(async (req, res) => {
     table.updatedAt = new Date();
     benchmarking.reviewStatus = 'draft';
     benchmarking.completedAt = undefined;
-    try {
-      await benchmarking.save();
-      publishBenchmarking(project._id, benchmarking);
-      res.json(benchmarking);
-      return;
-    } catch (error) {
-      if (error.name !== 'VersionError') throw error;
-      if (attempt === 3) {
-        const conflictError = new Error('Another editor is saving this table. Copy your unsaved changes, reload the sheet, and reapply them.');
-        conflictError.statusCode = 409;
-        throw conflictError;
-      }
-    }
-  }
+    await benchmarking.save();
+    return benchmarking;
+  }, 'Another editor is saving this table. Copy your unsaved changes, reload the sheet, and reapply them.');
+
+  publishBenchmarking(project._id, saved);
+  res.json(saved);
 });
 
 export const deleteBenchmarkingTable = asyncHandler(async (req, res) => {
   const project = await findProject(req.params.id);
-  const benchmarking = await getOrCreateBenchmarking(project._id);
-  const table = benchmarking.tables.id(req.params.tableId);
 
-  if (!table) {
-    res.status(404);
-    throw new Error('Benchmarking table not found');
-  }
+  const saved = await withConcurrentWriteRetry(async () => {
+    const benchmarking = await getOrCreateBenchmarking(project._id);
+    const table = benchmarking.tables.id(req.params.tableId);
 
-  table.deleteOne();
-  await benchmarking.save();
-  publishBenchmarking(project._id, benchmarking);
+    if (!table) {
+      res.status(404);
+      throw new Error('Benchmarking table not found');
+    }
+
+    table.deleteOne();
+    await benchmarking.save();
+    return benchmarking;
+  }, 'Another editor is saving this benchmarking sheet. Reload the page and delete the table again.');
+
+  publishBenchmarking(project._id, saved);
   res.status(204).end();
 });
 
 export const importBenchmarkingTable = asyncHandler(async (req, res) => {
   const project = await findProject(req.params.id);
-  const benchmarking = await getOrCreateBenchmarking(project._id);
-  const table = benchmarking.tables.id(req.params.tableId);
-
-  if (!table) {
-    res.status(404);
-    throw new Error('Benchmarking table not found');
-  }
-
   const matrix = parseCsv(req.body.csv || '');
-  const columnCount = Math.max(...matrix.map((row) => row.length), 1);
-  const columns = makeColumns(columnCount);
-  table.columns = columns;
-  table.rows = matrix.map((row) => ({
-    id: makeId('row'),
-    cells: columns.reduce((cells, column, index) => {
-      cells[column.id] = row[index] || '';
-      return cells;
-    }, {})
-  }));
-  await benchmarking.save();
-  publishBenchmarking(project._id, benchmarking);
-  res.json(benchmarking);
+
+  const saved = await withConcurrentWriteRetry(async () => {
+    const benchmarking = await getOrCreateBenchmarking(project._id);
+    const table = benchmarking.tables.id(req.params.tableId);
+
+    if (!table) {
+      res.status(404);
+      throw new Error('Benchmarking table not found');
+    }
+
+    const columnCount = Math.max(...matrix.map((row) => row.length), 1);
+    const columns = makeColumns(columnCount);
+    table.columns = columns;
+    table.rows = matrix.map((row) => ({
+      id: makeId('row'),
+      cells: columns.reduce((cells, column, index) => {
+        cells[column.id] = row[index] || '';
+        return cells;
+      }, {})
+    }));
+    await benchmarking.save();
+    return benchmarking;
+  }, 'Another editor is saving this benchmarking sheet. Reload the page and import the file again.');
+
+  publishBenchmarking(project._id, saved);
+  res.json(saved);
 });
 
 export const exportBenchmarkingTable = asyncHandler(async (req, res) => {
@@ -287,9 +296,6 @@ export const completeBenchmarking = asyncHandler(async (req, res) => {
     throw new Error('At least one saved benchmarking table with data is required');
   }
 
-  benchmarking.reviewStatus = 'completed';
-  benchmarking.completedAt = new Date();
-
   const stageIndex = project.stages.findIndex((stage) => stage.name.toLowerCase() === 'benchmarking');
   if (stageIndex < 0) {
     res.status(404);
@@ -303,14 +309,32 @@ export const completeBenchmarking = asyncHandler(async (req, res) => {
     throw new Error('Previous stage must be completed first');
   }
 
-  project.stages[stageIndex].status = 'Completed';
-  project.stages[stageIndex].progress = 100;
-  project.stages[stageIndex].completedAt = new Date();
-  project.stages[stageIndex].approvedBy = req.user?._id;
-  refreshStageLocks(project);
+  // Both documents are re-read before each attempt, so an autosave landing mid-completion
+  // only costs a retry instead of failing the stage sign-off.
+  const savedBenchmarking = await withConcurrentWriteRetry(async () => {
+    const latest = await getOrCreateBenchmarking(project._id);
+    latest.reviewStatus = 'completed';
+    latest.completedAt = new Date();
+    await latest.save();
+    return latest;
+  }, 'Another editor is saving this benchmarking sheet. Reload the page and complete the stage again.');
 
-  await benchmarking.save();
-  await project.save();
-  publishBenchmarking(project._id, benchmarking);
-  res.json({ benchmarking, project });
+  const savedProject = await withConcurrentWriteRetry(async () => {
+    const latest = await findProject(req.params.id);
+    const index = latest.stages.findIndex((stage) => stage.name.toLowerCase() === 'benchmarking');
+    if (index < 0) {
+      res.status(404);
+      throw new Error('Benchmarking stage is not configured for this project');
+    }
+    latest.stages[index].status = 'Completed';
+    latest.stages[index].progress = 100;
+    latest.stages[index].completedAt = new Date();
+    latest.stages[index].approvedBy = req.user?._id;
+    refreshStageLocks(latest);
+    await latest.save();
+    return latest;
+  }, 'This project was updated by someone else. Reload the page and complete the stage again.');
+
+  publishBenchmarking(project._id, savedBenchmarking);
+  res.json({ benchmarking: savedBenchmarking, project: savedProject });
 });
